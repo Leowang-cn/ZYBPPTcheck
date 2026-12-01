@@ -1,0 +1,12 @@
+# Independent renderer image; not subject to the main-service wheel ceiling.
+fastapi==0.165.0
+uvicorn==0.55.0
+python-multipart==0.0.34
+pydantic==2.14.4
+playwright==1.65.2
+python-pptx==1.0.2
+PyMuPDF==2.2
+Pillow==13.0.0
+lxml==6.2.1
+pytest==9.2.0
+httpx==0.29.0
