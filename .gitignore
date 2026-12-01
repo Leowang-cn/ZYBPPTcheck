@@ -31,3 +31,6 @@ frontend/dist/
 .cache/
 render_service/.local/
 test-output/
+
+# Codex 运行日志
+.codex-runs/
