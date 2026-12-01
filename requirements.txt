@@ -1,0 +1,10 @@
+--only-binary=:all:
+fastapi==0.165.0
+uvicorn==0.55.0
+python-multipart==0.0.34
+pydantic==2.14.4
+SQLAlchemy==2.1.9
+redis==8.2.0
+httpx==0.29.0
+Pillow==12.2.0
+cos-python-sdk-v5==1.8.3
