@@ -554,7 +554,10 @@ class JobWorker:
             if page:
                 page.annotated_image_key = annotated_key
                 page.ocr_result = ocr_result
-                page.review_raw = {"issues": clean_issues}
+                page.review_raw = {
+                    "issues": clean_issues,
+                    "filter_drops": drop_counts,
+                }
                 page.status = "done"
                 page.error = None
                 page.issues.clear()
