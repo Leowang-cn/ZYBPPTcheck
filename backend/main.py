@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 from sqlalchemy import select
 
@@ -26,6 +28,7 @@ from .render_client import RenderClient
 from .storage import create_storage
 
 logger = logging.getLogger("backend")
+FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -33,7 +36,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         app.state.settings = settings or Settings.from_env()
         current = app.state.settings
-        app.state.engine, app.state.sessions = create_database(current.database_url)
+        app.state.engine, app.state.sessions = create_database(
+            current.database_url
+        )
         app.state.storage = create_storage(current)
         app.state.render_client = RenderClient(current)
         app.state.cookies = CookieVault(current.cookie_ttl_s)
@@ -60,13 +65,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if existing is None:
                     session.add(
                         PromptTemplate(
-                            id=new_id(), name=name, content=content, is_builtin=True
+                            id=new_id(),
+                            name=name,
+                            content=content,
+                            is_builtin=True,
                         )
                     )
             session.commit()
         interrupted = recover_interrupted_jobs(app.state.sessions)
         if interrupted:
-            logger.warning("Marked %s interrupted review jobs as failed", interrupted)
+            logger.warning(
+                "Marked %s interrupted review jobs as failed", interrupted
+            )
         app.state.queue = asyncio.Queue()
         app.state.worker = JobWorker(
             app.state.queue,
@@ -96,9 +106,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.engine.dispose()
 
     app = FastAPI(
-        lifespan=lifespan, title="课件审核主服务", docs_url=None, redoc_url=None
+        lifespan=lifespan,
+        title="课件审核主服务",
+        docs_url=None,
+        redoc_url=None,
     )
     app.include_router(router)
+
+    if (FRONTEND_DIST / "assets").is_dir():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=FRONTEND_DIST / "assets"),
+            name="frontend-assets",
+        )
+
+    @app.get("/", include_in_schema=False)
+    @app.get("/{spa_path:path}", include_in_schema=False)
+    async def frontend(spa_path: str = "") -> FileResponse:
+        if spa_path.split("/", 1)[0] in {"api", "assets"}:
+            raise HTTPException(status_code=404, detail="资源不存在")
+        index = FRONTEND_DIST / "index.html"
+        if not index.is_file():
+            raise HTTPException(status_code=503, detail="前端尚未构建")
+        return FileResponse(index, media_type="text/html")
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(
@@ -107,7 +137,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse({"detail": "请求参数无效"}, status_code=422)
 
     @app.exception_handler(Exception)
-    async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    async def unexpected_error(
+        request: Request, exc: Exception
+    ) -> JSONResponse:
         logger.error("Unhandled request error")
         return JSONResponse({"detail": "服务内部错误"}, status_code=500)
 
