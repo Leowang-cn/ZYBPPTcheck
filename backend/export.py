@@ -19,7 +19,7 @@ from .storage import Storage, safe_filename
 
 CSV_HEADERS = [
     "文件名",
-    "页数",
+    "页码",
     "问题类型",
     "问题",
     "建议修正",
@@ -41,17 +41,18 @@ def issues_csv(
     verbose: bool = False,
 ) -> bytes:
     query = (
-        select(Issue, Courseware)
+        select(Issue, Courseware, Page)
         .join(Courseware, Issue.courseware_id == Courseware.id)
+        .join(Page, Issue.page_id == Page.id)
         .where(Issue.job_id == job_id)
-        .order_by(Courseware.display_name, Issue.page_id, Issue.seq)
+        .order_by(Courseware.display_name, Page.index, Issue.seq)
     )
     if only_confirmed:
         query = query.where(Issue.confirm_state == "confirmed")
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
     writer.writerow(CSV_HEADERS)
-    for issue, courseware in session.execute(query):
+    for issue, courseware, page in session.execute(query):
         problem = issue.problem
         if verbose:
             problem = f"原文：{issue.original_text}；问题：{issue.problem}；"
@@ -59,7 +60,7 @@ def issues_csv(
         writer.writerow(
             [
                 _spreadsheet_safe(courseware.display_name),
-                courseware.page_count,
+                page.index,
                 _spreadsheet_safe(issue.category),
                 _spreadsheet_safe(problem),
                 _spreadsheet_safe(issue.suggestion),

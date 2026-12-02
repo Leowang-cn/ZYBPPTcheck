@@ -222,7 +222,7 @@ def run_integration() -> None:
             )
             expected_header = [
                 "文件名",
-                "页数",
+                "页码",
                 "问题类型",
                 "问题",
                 "建议修正",

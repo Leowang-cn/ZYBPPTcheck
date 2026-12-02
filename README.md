@@ -19,7 +19,7 @@
 
 ## 本地开发
 
-需要 Python 3.12、Node.js 24 和 npm。根目录 Python 依赖使用预编译 wheel；开发依赖额外安装 pytest。
+需要 Python 3.12、Node.js 24 和 npm。根目录 Python 依赖使用预编译 wheel；开发依赖额外安装 pytest。启动 FastAPI 前先构建前端，构建产物放在 `frontend/dist` 并由主服务托管。
 
 ```sh
 python3.12 -m venv .venv
@@ -53,7 +53,7 @@ npm run build
 
 ## 部署
 
-部署入口和平台环境变量、启动命令、健康检查、持久化及验收要求见 [`docs/部署要求.md`](docs/部署要求.md)。部署后台从 `git@github.com:Leowang-cn/ZYBPPTcheck.git` 拉取；Python 使用 3.12，前端由平台以 Node 24 自动构建，平台通过 `PORT` 注入 8900–8999 范围内的服务端口。
+部署后台从 `git@github.com:Leowang-cn/ZYBPPTcheck.git` 拉取，使用 Python 3.12 和 Node 24。平台不会自动构建前端，需在环境准备命令中显式运行 `npm ci --no-audit --no-fund` 和 `npm run build`；完整命令、环境变量、健康检查、持久化和验收步骤见 [`docs/部署要求.md`](docs/部署要求.md)。启动命令的端口参数使用平台占位符 `--port {PORT}`，不要使用 `$PORT`。
 
 ## 目录
 
