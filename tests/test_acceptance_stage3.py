@@ -76,10 +76,17 @@ def test_knowledge_mutations_and_cross_page_check_are_distinct() -> None:
 
 def test_unmatched_classification_distinguishes_ocr_and_hallucination() -> None:
     ocr_error = {
-        "original_text": r"\not>",
-        "problem": "OCR识别把公式转写错误。",
+        "original_text": "“≥” “≤” “<”",
+        "problem": "该符号列表遗漏了>。",
     }
-    assert _classify_unmatched(ocr_error, {"blocks": []}, {})[0] == "OCR 误差引起"
+    assert (
+        _classify_unmatched(
+            ocr_error,
+            {"blocks": []},
+            {"blocks": [{"text": "“≥” “≤” “<”也具有传递性."}]},
+        )[0]
+        == "OCR 误差引起"
+    )
 
     hallucination = {
         "original_text": "不存在的词语",

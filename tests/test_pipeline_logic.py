@@ -3,6 +3,7 @@ from io import BytesIO
 from PIL import Image
 
 from backend.pipeline.logic import (
+    REVIEW_SYSTEM_PROMPT,
     bbox_to_pixels,
     filter_and_dedupe_issues,
     locate_issue,
@@ -17,6 +18,11 @@ def png_bytes(size=(100, 100), color=(255, 255, 255)):
     output = BytesIO()
     image.save(output, format="PNG")
     return output.getvalue()
+
+
+def test_review_prompt_requires_visual_confirmation_for_words_and_symbols() -> None:
+    assert "公式和符号的 OCR 转写不可靠" in REVIEW_SYSTEM_PROMPT
+    assert "被指错的字词必须在图片里可见" in REVIEW_SYSTEM_PROMPT
 
 
 def test_bbox_coordinate_conversion_for_norm1000_and_pixels() -> None:

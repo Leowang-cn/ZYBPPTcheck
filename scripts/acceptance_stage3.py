@@ -300,8 +300,13 @@ def _source_contains(original: str, source_text: dict[str, Any] | None) -> bool:
     for key in ("notes", "source_notes"):
         if isinstance(source_text.get(key), str):
             texts.append(source_text[key])
+    combined_text = "\n".join(texts)
+    compact_original = "".join(original.split()).casefold()
+    compact_combined = "".join(combined_text.split()).casefold()
+    if compact_original and compact_original in compact_combined:
+        return True
     normalized = normalize_text(original)
-    combined = normalize_text("\n".join(texts))
+    combined = normalize_text(combined_text)
     return bool(normalized and normalized in combined)
 
 
@@ -323,15 +328,27 @@ def _classify_unmatched(
         original, source_text
     ):
         return "OCR 误差引起", "原文包含源文本中不存在的公式转写命令。"
+    if re.search(r"[≥≤<>∉∈≠±×÷=]", original) and not _source_contains(
+        original, source_text
+    ):
+        return (
+            "OCR 误差引起",
+            "被指内容含公式符号且源文本没有对应文字，不能只凭 OCR 符号转写判错。",
+        )
     source_match = _source_contains(original, source_text)
     ocr_text = "\n".join(
         str(block.get("text", ""))
         for block in (ocr_result or {}).get("blocks", [])
         if isinstance(block, dict)
     )
+    compact_original = "".join(original.split()).casefold()
+    compact_ocr = "".join(ocr_text.split()).casefold()
     ocr_match = bool(
-        normalize_text(original)
-        and normalize_text(original) in normalize_text(ocr_text)
+        (compact_original and compact_original in compact_ocr)
+        or (
+            normalize_text(original)
+            and normalize_text(original) in normalize_text(ocr_text)
+        )
     )
     if not source_match and not ocr_match:
         return "模型凭空产生", "被指文字在课件源文本和 OCR 文本中都找不到。"
