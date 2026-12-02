@@ -2,6 +2,20 @@
 
 独立、无状态的 FastAPI 服务，仅将 PPTX、HTML/ZIP 或课件系统 URL 转成 PNG 与结构化原文。Python 依赖在本目录单独管理，与后续主服务无关。运行环境建议 2–4 核、4 GB 内存；单进程，默认最多同时处理 2 个课件，LibreOffice 最多并发 2 次。
 
+## 需要运维确认并回复的事项
+
+部署前请确认以下三项，并把结果回复给项目负责人：
+
+1. **构建机能否访问外网。** 构建镜像时需要访问：
+   - Microsoft Container Registry（`mcr.microsoft.com`，拉取基础镜像 `playwright/python:v1.65.2-noble`）
+   - Ubuntu apt 源（安装 LibreOffice 和字体）
+   - PyPI（安装 Python 依赖）
+   - GitHub raw（`raw.githubusercontent.com`，下载思源黑体、思源宋体）
+
+   如果无法访问，请提供内部镜像源地址，并在构建时通过 `--build-arg APT_MIRROR=...`、`--build-arg PIP_INDEX_URL=...`、`--build-arg SOURCE_HAN_SANS_BASE=...`、`--build-arg SOURCE_HAN_SERIF_BASE=...` 传入（见下方「构建与运行」）。
+2. **容器的访问地址。** 容器运行在哪台机器上、对外映射的端口是多少，形如 `http://<主机>:<端口>`。主服务会把这个地址配置为环境变量 `RENDER_SERVICE_URL`。要求：部署平台主机能访问这个端口，其他机器最好不能访问。
+3. **共享密钥 `RENDER_TOKEN`。** 请生成一个足够长的随机字符串（例如 `openssl rand -hex 32`），作为容器的 `RENDER_TOKEN` 环境变量。同一个值还要填到部署平台主服务的 `RENDER_TOKEN` 配置项中。请通过安全渠道交给项目负责人，不要写进 Git、聊天记录或本文档。
+
 ## 构建与运行
 
 在仓库根目录执行（Dockerfile 的 COPY 上下文是 `render_service/`）：
