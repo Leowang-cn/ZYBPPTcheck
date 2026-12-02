@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 from backend.config import Settings  # noqa: E402
 from backend.llm.client import OpenAICompatibleClient  # noqa: E402
 from backend.main import create_app  # noqa: E402
-from backend.pipeline.logic import mask_image_bytes, normalize_text  # noqa: E402
+from backend.pipeline.logic import normalize_text  # noqa: E402
 from scripts.model_bench import PPTX_NAME  # noqa: E402
 from scripts.stage3_renderer import WIN_RUN, WindowsRenderer  # noqa: E402
 
@@ -367,16 +367,12 @@ def _overlap_ratio(issue_box: list[Any], target_box: list[Any]) -> float:
 
 def _instrument_client(
     pages: list[dict[str, Any]],
-    settings: Settings,
     timings: dict[int, dict[str, float]],
 ) -> None:
     image_indexes: dict[str, int] = {}
     for page in pages:
         raw = base64.b64decode(page["png_base64"], validate=True)
-        for model in settings.llm_models:
-            if model.get("role") in {"ocr", "both"}:
-                prepared = mask_image_bytes(raw, model, settings.brand_mask_regions)
-                image_indexes[hashlib.sha256(prepared).hexdigest()] = int(page["index"])
+        image_indexes[hashlib.sha256(raw).hexdigest()] = int(page["index"])
 
     original_ocr = OpenAICompatibleClient.ocr
     original_review = OpenAICompatibleClient.review
@@ -471,7 +467,7 @@ def run_acceptance(
             render_service_url=renderer.base_url,
             render_token=renderer.token,
         )
-        _instrument_client(rendered_pages, settings, timings)
+        _instrument_client(rendered_pages, timings)
         app = create_app(settings)
         with TestClient(app) as client:
             started = time.perf_counter()

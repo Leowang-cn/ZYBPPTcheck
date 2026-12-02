@@ -1,23 +1,10 @@
-from io import BytesIO
-
-from PIL import Image
-
 from backend.pipeline.logic import (
     REVIEW_SYSTEM_PROMPT,
     bbox_to_pixels,
     filter_and_dedupe_issues,
     locate_issue,
-    mask_image_bytes,
     ocr_blocks_to_pixels,
-    source_blocks_for_model,
 )
-
-
-def png_bytes(size=(100, 100), color=(255, 255, 255)):
-    image = Image.new("RGB", size, color)
-    output = BytesIO()
-    image.save(output, format="PNG")
-    return output.getvalue()
 
 
 def test_review_prompt_requires_visual_confirmation_for_words_and_symbols() -> None:
@@ -166,28 +153,6 @@ def test_latex_ocr_transcription_is_retained_when_source_contains_it() -> None:
     )
     assert kept == [issue]
     assert dropped["latex_ocr_transcription"] == 0
-
-
-def test_overseas_brand_mask_and_source_text_filter() -> None:
-    source = png_bytes()
-    domestic = mask_image_bytes(source, {"region": "domestic"}, ((0.8, 0, 1, 0.1),))
-    assert domestic == source
-    masked = mask_image_bytes(source, {"region": "overseas"}, ((0.8, 0, 1, 0.1),))
-    with Image.open(BytesIO(masked)) as image:
-        assert image.getpixel((95, 5)) == (0, 0, 0)
-        assert image.getpixel((50, 50)) == (255, 255, 255)
-
-    text = {
-        "blocks": [
-            {"text": "Logo", "bbox": [85, 1, 99, 8]},
-            {"text": "正文", "bbox": [10, 30, 50, 40]},
-        ]
-    }
-    regions = ((0.8, 0, 1, 0.1),)
-    overseas = source_blocks_for_model(text, regions, 100, 100)
-    domestic_blocks = source_blocks_for_model(text, regions, 100, 100)
-    assert [item["text"] for item in overseas] == ["正文"]
-    assert [item["text"] for item in domestic_blocks] == ["正文"]
 
 
 def test_ocr_block_ids_are_stable_and_invalid_boxes_removed() -> None:

@@ -25,7 +25,6 @@ from backend.pipeline.logic import (
     OCR_PROMPT,
     REVIEW_SYSTEM_PROMPT,
     bbox_to_pixels,
-    mask_image_bytes,
     normalize_text,
     review_user_prompt,
     source_blocks_for_model,
@@ -268,8 +267,7 @@ async def run_benchmark(
     ocr_outcomes: list[dict[str, Any]] = []
 
     async def run_ocr(model_name: str, page: dict[str, Any]) -> dict[str, Any]:
-        config = configs[model_name]
-        image = mask_image_bytes(page["image"], config, settings.brand_mask_regions)
+        image = page["image"]
         started = time.perf_counter()
         try:
             result = await client.ocr(model_name, image, OCR_PROMPT, "norm1000")
@@ -379,7 +377,6 @@ async def run_benchmark(
         ocr_result = review_ocr_by_page.get(page["index"], {"blocks": []})
         source_blocks = source_blocks_for_model(
             page["source_text"],
-            settings.brand_mask_regions,
             page["width"],
             page["height"],
         )
@@ -401,7 +398,7 @@ async def run_benchmark(
         )
         image = None
         if settings.review_with_image and config.get("vision"):
-            image = mask_image_bytes(page["image"], config, settings.brand_mask_regions)
+            image = page["image"]
         started = time.perf_counter()
         try:
             result = await client.review(

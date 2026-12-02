@@ -27,7 +27,6 @@ from .logic import (
     REVIEW_SYSTEM_PROMPT,
     filter_and_dedupe_issues,
     locate_issue,
-    mask_image_bytes,
     ocr_blocks_to_pixels,
     ocr_text_summary,
     review_user_prompt,
@@ -387,16 +386,13 @@ class JobWorker:
             config = self._model_config(model_name, "ocr")
             if not config.get("vision", False):
                 raise LLMError("llm_model_not_vision", "OCR 模型不支持图片")
-            model_image = mask_image_bytes(
-                record["bytes"], config, self.settings.brand_mask_regions
-            )
             if model_name.startswith("fake-"):
                 width, height = record["width"], record["height"]
                 raw = await asyncio.to_thread(self.fake_llm.ocr, width, height)
             else:
                 raw = await self.llm.ocr(
                     model_name,
-                    model_image,
+                    record["bytes"],
                     OCR_PROMPT,
                     str(config.get("bbox_format", "none")),
                 )
@@ -457,15 +453,12 @@ class JobWorker:
                 raise LLMError("ocr_failed", "页面 OCR 失败")
             source_blocks = source_blocks_for_model(
                 record["source_text"],
-                self.settings.brand_mask_regions,
                 record["width"],
                 record["height"],
             )
             previous = ocr_text_summary(ocr_results.get(index - 1))
             following = ocr_text_summary(ocr_results.get(index + 1))
             name = record["display_name"]
-            if config.get("region", "domestic") == "overseas":
-                name = "课件"
             user_prompt = review_user_prompt(
                 name,
                 index,
@@ -477,14 +470,11 @@ class JobWorker:
                 prompt_text,
                 str(record["source_text"].get("notes", ""))
                 if isinstance(record["source_text"], dict)
-                and config.get("region", "domestic") != "overseas"
                 else "",
             )
             image_bytes = None
             if self.settings.review_with_image and config.get("vision", False):
-                image_bytes = mask_image_bytes(
-                    record["bytes"], config, self.settings.brand_mask_regions
-                )
+                image_bytes = record["bytes"]
             if model_name.startswith("fake-"):
                 raw = await asyncio.to_thread(self.fake_llm.review, ocr_result)
             else:

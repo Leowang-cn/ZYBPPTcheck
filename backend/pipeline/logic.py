@@ -1,4 +1,4 @@
-"""Pure helpers for model output normalization, location, and image masking."""
+"""Pure helpers for model output normalization, and location."""
 
 from __future__ import annotations
 
@@ -6,10 +6,7 @@ import difflib
 import math
 import re
 import unicodedata
-from io import BytesIO
 from typing import Any
-
-from PIL import Image, ImageDraw
 
 
 def bbox_to_pixels(
@@ -38,35 +35,8 @@ def bbox_to_pixels(
     return [round(x0), round(y0), round(x1), round(y1)]
 
 
-def mask_image_bytes(
-    image_bytes: bytes,
-    model_config: dict[str, Any],
-    regions: tuple[tuple[float, float, float, float], ...],
-) -> bytes:
-    if model_config.get("region", "domestic") != "overseas" or not regions:
-        return image_bytes
-    with Image.open(BytesIO(image_bytes)) as opened:
-        image = opened.convert("RGB")
-    draw = ImageDraw.Draw(image)
-    width, height = image.size
-    for x0, y0, x1, y1 in regions:
-        draw.rectangle(
-            (
-                round(x0 * width),
-                round(y0 * height),
-                min(width - 1, round(x1 * width)),
-                min(height - 1, round(y1 * height)),
-            ),
-            fill=(0, 0, 0),
-        )
-    output = BytesIO()
-    image.save(output, format="PNG")
-    return output.getvalue()
-
-
 def source_blocks_for_model(
     source_text: dict[str, Any] | None,
-    regions: tuple[tuple[float, float, float, float], ...],
     width: int,
     height: int,
 ) -> list[dict[str, Any]]:
@@ -80,29 +50,10 @@ def source_blocks_for_model(
         if not isinstance(block, dict) or not isinstance(block.get("text"), str):
             continue
         bbox = bbox_to_pixels(block.get("bbox"), "pixel", width, height)
-        if bbox is None or any(
-            _overlap_ratio(bbox, region, width, height) > 0 for region in regions
-        ):
+        if bbox is None:
             continue
         result.append({**block, "bbox": bbox})
     return result
-
-
-def _overlap_ratio(
-    bbox: list[int], region: tuple[float, float, float, float], width: int, height: int
-) -> float:
-    x0, y0, x1, y1 = bbox
-    rx0, ry0, rx1, ry1 = (
-        round(region[0] * width),
-        round(region[1] * height),
-        round(region[2] * width),
-        round(region[3] * height),
-    )
-    intersection = max(0, min(x1, rx1) - max(x0, rx0)) * max(
-        0, min(y1, ry1) - max(y0, ry0)
-    )
-    area = max(1, (x1 - x0) * (y1 - y0))
-    return intersection / area
 
 
 def normalize_text(value: str) -> str:
