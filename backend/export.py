@@ -12,6 +12,7 @@ from typing import Iterator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .annotate import annotate_image
 from .models import Courseware, Issue, Page, ReviewJob
 from .storage import Storage, safe_filename
 
@@ -69,7 +70,11 @@ def issues_csv(
 
 
 def build_images_zip(
-    session: Session, job_id: str, storage: Storage, temp_dir: Path | None = None
+    session: Session,
+    job_id: str,
+    storage: Storage,
+    temp_dir: Path | None = None,
+    only_confirmed: bool = False,
 ) -> Path:
     job = session.get(ReviewJob, job_id)
     if job is None:
@@ -97,15 +102,41 @@ def build_images_zip(
                 ).all()
                 for page in pages:
                     number = f"{page.index:03d}.png"
+                    original_bytes = storage.read(page.image_key)
                     archive.writestr(
                         f"{courseware_dir}/原图/{number}",
-                        storage.read(page.image_key),
+                        original_bytes,
                     )
-                    if page.annotated_image_key:
-                        archive.writestr(
-                            f"{courseware_dir}/标注图/{number}",
-                            storage.read(page.annotated_image_key),
+                    issues = session.scalars(
+                        select(Issue)
+                        .where(Issue.page_id == page.id)
+                        .order_by(Issue.seq)
+                    ).all()
+                    regenerate = only_confirmed or any(
+                        issue.edited_by_user or issue.source == "manual"
+                        for issue in issues
+                    )
+                    if regenerate:
+                        marks = [
+                            (issue.seq, issue.bbox)
+                            for issue in issues
+                            if issue.bbox
+                            and (
+                                not only_confirmed
+                                or issue.confirm_state == "confirmed"
+                            )
+                        ]
+                        annotated_bytes = annotate_image(original_bytes, marks)
+                    elif page.annotated_image_key:
+                        annotated_bytes = storage.read(
+                            page.annotated_image_key
                         )
+                    else:
+                        continue
+                    archive.writestr(
+                        f"{courseware_dir}/标注图/{number}",
+                        annotated_bytes,
+                    )
     except Exception:
         zip_path.unlink(missing_ok=True)
         raise

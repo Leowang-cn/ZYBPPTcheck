@@ -26,8 +26,13 @@ def test_builtin_prompt_crud_health_and_safe_model_config(tmp_path) -> None:
             "题目与答案一致性",
             "全面审核",
         }
-        builtin_id = next(item["id"] for item in templates if item["is_builtin"])
-        assert client.delete(f"/api/prompt-templates/{builtin_id}").status_code == 409
+        builtin_id = next(
+            item["id"] for item in templates if item["is_builtin"]
+        )
+        assert (
+            client.delete(f"/api/prompt-templates/{builtin_id}").status_code
+            == 409
+        )
 
         created = client.post(
             "/api/prompt-templates",
@@ -40,13 +45,19 @@ def test_builtin_prompt_crud_health_and_safe_model_config(tmp_path) -> None:
             json={"content": "更新后的要求"},
         )
         assert updated.json()["content"] == "更新后的要求"
-        assert client.delete(f"/api/prompt-templates/{template_id}").status_code == 200
+        assert (
+            client.delete(f"/api/prompt-templates/{template_id}").status_code
+            == 200
+        )
 
         model_response = client.get("/api/config/models")
         assert model_response.json() == {
+            "max_upload_mb": 200,
+            "default_ocr_model": "fake-ocr",
+            "default_review_model": "fake-review",
             "models": [
                 {"name": "test-model", "role": "review"},
-            ]
+            ],
         }
         assert "provider-secret-marker" not in model_response.text
         assert "model-secret-marker" not in model_response.text

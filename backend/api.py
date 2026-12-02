@@ -11,8 +11,9 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from .export import build_images_zip, file_chunks, issues_csv
 from .llm.client import LLMError
@@ -21,13 +22,47 @@ from .storage import safe_filename
 
 router = APIRouter(prefix="/api")
 
+ISSUE_CATEGORIES = {"错别字", "标点", "知识性", "题答不一致", "格式", "其他"}
+ISSUE_CONTENT_FIELDS = {
+    "category",
+    "severity",
+    "original_text",
+    "problem",
+    "reason",
+    "suggestion",
+}
+ISSUE_FIELDS = ISSUE_CONTENT_FIELDS | {"confirm_state", "reviewer_note"}
+
+
+def _validated_issue_fields(data: dict[str, Any]) -> dict[str, Any]:
+    if not data or set(data) - ISSUE_FIELDS:
+        raise HTTPException(status_code=400, detail="问题字段无效")
+    choices = {
+        "category": ISSUE_CATEGORIES,
+        "severity": {"high", "medium", "low"},
+        "confirm_state": {"pending", "confirmed", "ignored"},
+    }
+    for field, value in data.items():
+        if field == "reviewer_note" and value is None:
+            continue
+        if not isinstance(value, str) or len(value) > 2000:
+            raise HTTPException(
+                status_code=400, detail=f"{field} 无效或超过 2000 字"
+            )
+        if field in choices and value not in choices[field]:
+            raise HTTPException(status_code=400, detail=f"{field} 无效")
+    return data
+
+
 BUILTIN_TEMPLATES = {
     "通用审校": (
         "检查错别字、标点符号（中英文混用、全半角、"
         "引号配对）、"
         "语句通顺和数字与单位格式。"
     ),
-    "学科知识审核": ("检查概念定义、定理表述、公式推导、计算结果，以及图文是否一致。"),
+    "学科知识审核": (
+        "检查概念定义、定理表述、公式推导、计算结果，以及图文是否一致。"
+    ),
     "题目与答案一致性": (
         "检查题干、选项、答案和解析之间是否矛盾，答案是否正确，并结合前后页。"
     ),
@@ -65,6 +100,8 @@ def _issue_json(issue: Issue) -> dict[str, object]:
         "confirm_state": issue.confirm_state,
         "reviewer_note": issue.reviewer_note,
         "updated_at": _json_time(issue.updated_at),
+        "source": issue.source,
+        "edited_by_user": issue.edited_by_user,
     }
 
 
@@ -186,7 +223,13 @@ async def models(request: Request) -> dict[str, object]:
         }
         for model in configured
     ]
-    return {"models": safe_models}
+    settings = _state(request).settings
+    return {
+        "models": safe_models,
+        "max_upload_mb": settings.max_upload_mb,
+        "default_ocr_model": settings.default_ocr_model,
+        "default_review_model": settings.default_review_model,
+    }
 
 
 @router.get("/prompt-templates")
@@ -204,7 +247,11 @@ async def list_prompt_templates(request: Request) -> dict:
 async def create_prompt_template(request: Request) -> dict:
     data = await _request_json(request)
     name, content = data.get("name"), data.get("content")
-    if not isinstance(name, str) or not name.strip() or not isinstance(content, str):
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or not isinstance(content, str)
+    ):
         raise HTTPException(status_code=400, detail="name 和 content 为必填项")
     template = PromptTemplate(
         id=new_id(), name=name.strip(), content=content, is_builtin=False
@@ -215,7 +262,9 @@ async def create_prompt_template(request: Request) -> dict:
             session.commit()
         except IntegrityError:
             session.rollback()
-            raise HTTPException(status_code=409, detail="模板名称已存在") from None
+            raise HTTPException(
+                status_code=409, detail="模板名称已存在"
+            ) from None
         session.refresh(template)
         return _prompt_json(template)
 
@@ -240,7 +289,9 @@ async def update_prompt_template(template_id: str, request: Request) -> dict:
             session.commit()
         except IntegrityError:
             session.rollback()
-            raise HTTPException(status_code=409, detail="模板名称已存在") from None
+            raise HTTPException(
+                status_code=409, detail="模板名称已存在"
+            ) from None
         session.refresh(template)
         return _prompt_json(template)
 
@@ -277,11 +328,17 @@ async def submit_job(request: Request) -> dict:
     try:
         urls = json.loads(str(urls_raw))
     except (json.JSONDecodeError, TypeError):
-        raise HTTPException(status_code=400, detail="urls 必须为 JSON 数组") from None
-    if not isinstance(urls, list) or any(not isinstance(item, dict) for item in urls):
+        raise HTTPException(
+            status_code=400, detail="urls 必须为 JSON 数组"
+        ) from None
+    if not isinstance(urls, list) or any(
+        not isinstance(item, dict) for item in urls
+    ):
         raise HTTPException(status_code=400, detail="urls 必须为 JSON 数组")
     if not files and not urls:
-        raise HTTPException(status_code=400, detail="至少提交一个文件或课件 URL")
+        raise HTTPException(
+            status_code=400, detail="至少提交一个文件或课件 URL"
+        )
 
     upload_limit = state.settings.max_upload_mb * 1024 * 1024
     parsed_files: list[tuple[str, str, bytes]] = []
@@ -296,7 +353,9 @@ async def submit_job(request: Request) -> dict:
             ".zip": "zip",
         }.get(suffix)
         if source_type is None:
-            raise HTTPException(status_code=415, detail="仅支持 pptx、html、zip")
+            raise HTTPException(
+                status_code=415, detail="仅支持 pptx、html、zip"
+            )
         content = await upload.read(upload_limit + 1)
         total_size += len(content)
         if len(content) > upload_limit or total_size > upload_limit:
@@ -333,13 +392,17 @@ async def submit_job(request: Request) -> dict:
             if not prompt_text:
                 prompt_text = template.content
         job_id = new_id()
-        title = str(form.get("title") or "课件审核").strip()[:255] or "课件审核"
+        title = (
+            str(form.get("title") or "课件审核").strip()[:255] or "课件审核"
+        )
         job = ReviewJob(
             id=job_id,
             title=title,
             prompt_text=prompt_text,
             prompt_template_id=template_id,
-            ocr_model=str(form.get("ocr_model") or state.settings.default_ocr_model),
+            ocr_model=str(
+                form.get("ocr_model") or state.settings.default_ocr_model
+            ),
             review_model=str(
                 form.get("review_model") or state.settings.default_review_model
             ),
@@ -382,11 +445,63 @@ async def submit_job(request: Request) -> dict:
     return {"job_id": job_id}
 
 
+def _job_summaries(session: Session, jobs: list[ReviewJob]) -> list[dict]:
+    job_ids = [job.id for job in jobs]
+    courseware_counts = {
+        job_id: (total, completed)
+        for job_id, total, completed in session.execute(
+            select(
+                Courseware.job_id,
+                func.count(),
+                func.sum(
+                    case(
+                        (
+                            Courseware.status.in_(
+                                ["done", "failed", "partial"]
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+            )
+            .where(Courseware.job_id.in_(job_ids))
+            .group_by(Courseware.job_id)
+        )
+    }
+    issue_counts = dict(
+        session.execute(
+            select(Issue.job_id, func.count())
+            .where(Issue.job_id.in_(job_ids))
+            .group_by(Issue.job_id)
+        ).all()
+    )
+    results = []
+    for job in jobs:
+        total, completed = courseware_counts.get(job.id, (0, 0))
+        results.append(
+            {
+                **_job_json(job),
+                "courseware_count": total,
+                "issue_count": issue_counts.get(job.id, 0),
+                "progress": {
+                    "status": job.status,
+                    "completed": completed,
+                    "total": total,
+                },
+            }
+        )
+    return results
+
+
 @router.get("/jobs")
-async def list_jobs(request: Request, limit: int = 50, offset: int = 0) -> dict:
+async def list_jobs(
+    request: Request, limit: int = 50, offset: int = 0
+) -> dict:
     if not 1 <= limit <= 200 or offset < 0:
         raise HTTPException(status_code=400, detail="limit 或 offset 无效")
-    with _state(request).sessions() as session:
+    state = _state(request)
+    with state.sessions() as session:
         jobs = session.scalars(
             select(ReviewJob)
             .where(ReviewJob.deleted.is_(False))
@@ -402,7 +517,12 @@ async def list_jobs(request: Request, limit: int = 50, offset: int = 0) -> dict:
             )
             or 0
         )
-        return {"items": [_job_json(job) for job in jobs], "total": total}
+        items = _job_summaries(session, jobs)
+    for item in items:
+        item["progress"] = (
+            await state.progress.get(item["id"]) or item["progress"]
+        )
+    return {"items": items, "total": total}
 
 
 @router.get("/jobs/{job_id}")
@@ -426,12 +546,15 @@ async def get_job(job_id: str, request: Request) -> dict:
             or 0
             for courseware in coursewares
         }
-        result = _job_json(job)
+        result = _job_summaries(session, [job])[0]
         result["coursewares"] = [
-            {**_courseware_json(courseware), "page_count_saved": counts[courseware.id]}
+            {
+                **_courseware_json(courseware),
+                "page_count_saved": counts[courseware.id],
+            }
             for courseware in coursewares
         ]
-    result["progress"] = await state.progress.get(job_id)
+    result["progress"] = await state.progress.get(job_id) or result["progress"]
     return result
 
 
@@ -444,7 +567,9 @@ async def retry_job(job_id: str, request: Request) -> dict:
         try:
             retry_data = json.loads(body)
         except (json.JSONDecodeError, UnicodeDecodeError):
-            raise HTTPException(status_code=400, detail="请求格式无效") from None
+            raise HTTPException(
+                status_code=400, detail="请求格式无效"
+            ) from None
         if not isinstance(retry_data, dict):
             raise HTTPException(status_code=400, detail="请求格式无效")
     shared_cookie = retry_data.get("shared_cookie", "")
@@ -513,7 +638,9 @@ async def list_pages(courseware_id: str, request: Request) -> dict:
         if courseware is None:
             raise HTTPException(status_code=404, detail="课件不存在")
         pages = session.scalars(
-            select(Page).where(Page.courseware_id == courseware_id).order_by(Page.index)
+            select(Page)
+            .where(Page.courseware_id == courseware_id)
+            .order_by(Page.index)
         ).all()
         items = []
         for page in pages:
@@ -533,6 +660,15 @@ async def list_pages(courseware_id: str, request: Request) -> dict:
                     "height": page.height,
                     "thumb_url": f"/api/pages/{page.id}/image?kind=thumb",
                     "issue_count": issue_count,
+                    "confirmed_count": session.scalar(
+                        select(func.count())
+                        .select_from(Issue)
+                        .where(
+                            Issue.page_id == page.id,
+                            Issue.confirm_state == "confirmed",
+                        )
+                    )
+                    or 0,
                     "status": page.status,
                     "error": page.error,
                 }
@@ -556,7 +692,9 @@ async def get_page(page_id: str, request: Request) -> dict:
             "width": page.width,
             "height": page.height,
             "image_url": f"/api/pages/{page.id}/image?kind=original",
-            "annotated_image_url": f"/api/pages/{page.id}/image?kind=annotated",
+            "annotated_image_url": (
+                f"/api/pages/{page.id}/image?kind=annotated"
+            ),
             "source_text": page.source_text,
             "ocr_result": page.ocr_result,
             "review_raw": page.review_raw,
@@ -617,22 +755,60 @@ async def page_image(
 
 @router.patch("/issues/{issue_id}")
 async def update_issue(issue_id: str, request: Request) -> dict:
-    data = await _request_json(request)
+    data = _validated_issue_fields(await _request_json(request))
     with _state(request).sessions() as session:
         issue = session.get(Issue, issue_id)
         if issue is None:
             raise HTTPException(status_code=404, detail="问题不存在")
-        if "confirm_state" in data:
-            if data["confirm_state"] not in {"pending", "confirmed", "ignored"}:
-                raise HTTPException(status_code=400, detail="confirm_state 无效")
-            issue.confirm_state = data["confirm_state"]
-        for field in ("reviewer_note", "category", "suggestion"):
-            if field in data:
-                value = data[field]
-                if value is not None and not isinstance(value, str):
-                    raise HTTPException(status_code=400, detail=f"{field} 无效")
-                setattr(issue, field, value)
+        page = session.get(Page, issue.page_id)
+        if page is None or page.status != "done":
+            raise HTTPException(status_code=409, detail="页面尚未完成审核")
+        for field, value in data.items():
+            if (
+                field in ISSUE_CONTENT_FIELDS
+                and getattr(issue, field) != value
+            ):
+                issue.edited_by_user = True
+            setattr(issue, field, value)
         issue.updated_at = datetime.now(timezone.utc)
+        session.commit()
+        session.refresh(issue)
+        return _issue_json(issue)
+
+
+@router.post("/pages/{page_id}/issues", status_code=201)
+async def create_issue(page_id: str, request: Request) -> dict:
+    data = _validated_issue_fields(await _request_json(request))
+    if not data.get("problem", "").strip():
+        raise HTTPException(status_code=400, detail="问题说明为必填项")
+    with _state(request).sessions() as session:
+        page = session.get(Page, page_id)
+        if page is None:
+            raise HTTPException(status_code=404, detail="页面不存在")
+        if page.status != "done":
+            raise HTTPException(status_code=409, detail="页面尚未完成审核")
+        courseware = session.get(Courseware, page.courseware_id)
+        seq = (
+            session.scalar(
+                select(func.max(Issue.seq)).where(Issue.page_id == page_id)
+            )
+            or 0
+        )
+        issue = Issue(
+            id=new_id(),
+            page_id=page_id,
+            courseware_id=courseware.id,
+            job_id=courseware.job_id,
+            seq=seq + 1,
+            category=data.pop("category", "其他"),
+            severity=data.pop("severity", "medium"),
+            source="manual",
+            edited_by_user=True,
+            bbox=None,
+            bbox_source="none",
+            **data,
+        )
+        session.add(issue)
         session.commit()
         session.refresh(issue)
         return _issue_json(issue)
@@ -643,8 +819,14 @@ async def bulk_update_issues(request: Request) -> dict:
     data = await _request_json(request)
     issue_ids = data.get("issue_ids")
     confirm_state = data.get("confirm_state")
+    if "reviewer_note" in data:
+        _validated_issue_fields({"reviewer_note": data["reviewer_note"]})
+    if not isinstance(confirm_state, str):
+        raise HTTPException(status_code=400, detail="confirm_state 无效")
     if confirm_state in {"confirm", "ignore"}:
-        confirm_state = {"confirm": "confirmed", "ignore": "ignored"}[confirm_state]
+        confirm_state = {"confirm": "confirmed", "ignore": "ignored"}[
+            confirm_state
+        ]
     if (
         not isinstance(issue_ids, list)
         or any(not isinstance(item, str) for item in issue_ids)
@@ -652,7 +834,9 @@ async def bulk_update_issues(request: Request) -> dict:
     ):
         raise HTTPException(status_code=400, detail="批量问题更新参数无效")
     with _state(request).sessions() as session:
-        issues = session.scalars(select(Issue).where(Issue.id.in_(issue_ids))).all()
+        issues = session.scalars(
+            select(Issue).where(Issue.id.in_(issue_ids))
+        ).all()
         for issue in issues:
             issue.confirm_state = confirm_state
             issue.updated_at = datetime.now(timezone.utc)
@@ -680,21 +864,35 @@ async def export_csv(
     return StreamingResponse(
         iter([data]),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{job_id}-issues.csv"'},
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{job_id}-issues.csv"'
+            )
+        },
     )
 
 
 @router.get("/jobs/{job_id}/export/images.zip")
-def export_images(job_id: str, request: Request) -> StreamingResponse:
+def export_images(
+    job_id: str, request: Request, only_confirmed: bool = False
+) -> StreamingResponse:
     state = _state(request)
     with state.sessions() as session:
         if session.get(ReviewJob, job_id) is None:
             raise HTTPException(status_code=404, detail="任务不存在")
         zip_path = build_images_zip(
-            session, job_id, state.storage, state.settings.data_dir
+            session,
+            job_id,
+            state.storage,
+            state.settings.data_dir,
+            only_confirmed=only_confirmed,
         )
     return StreamingResponse(
         file_chunks(zip_path),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{job_id}-images.zip"'},
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{job_id}-images.zip"'
+            )
+        },
     )
