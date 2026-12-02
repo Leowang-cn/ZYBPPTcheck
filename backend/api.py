@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from .export import build_images_zip, file_chunks, issues_csv
+from .llm.client import LLMError
 from .models import Courseware, Issue, Page, PromptTemplate, ReviewJob, new_id
 from .storage import safe_filename
 
@@ -26,13 +27,9 @@ BUILTIN_TEMPLATES = {
         "引号配对）、"
         "语句通顺和数字与单位格式。"
     ),
-    "学科知识审核": (
-        "检查概念定义、定理表述、公式推导、"
-        "计算结果，以及图文是否一致。"
-    ),
+    "学科知识审核": ("检查概念定义、定理表述、公式推导、计算结果，以及图文是否一致。"),
     "题目与答案一致性": (
-        "检查题干、选项、答案和解析之间是否矛盾，"
-        "答案是否正确，并结合前后页。"
+        "检查题干、选项、答案和解析之间是否矛盾，答案是否正确，并结合前后页。"
     ),
     "全面审核": (
         "检查错别字、标点、语句、数字单位、学科知识、"
@@ -218,9 +215,7 @@ async def create_prompt_template(request: Request) -> dict:
             session.commit()
         except IntegrityError:
             session.rollback()
-            raise HTTPException(
-                status_code=409, detail="模板名称已存在"
-            ) from None
+            raise HTTPException(status_code=409, detail="模板名称已存在") from None
         session.refresh(template)
         return _prompt_json(template)
 
@@ -245,9 +240,7 @@ async def update_prompt_template(template_id: str, request: Request) -> dict:
             session.commit()
         except IntegrityError:
             session.rollback()
-            raise HTTPException(
-                status_code=409, detail="模板名称已存在"
-            ) from None
+            raise HTTPException(status_code=409, detail="模板名称已存在") from None
         session.refresh(template)
         return _prompt_json(template)
 
@@ -284,15 +277,11 @@ async def submit_job(request: Request) -> dict:
     try:
         urls = json.loads(str(urls_raw))
     except (json.JSONDecodeError, TypeError):
-        raise HTTPException(
-            status_code=400, detail="urls 必须为 JSON 数组"
-        ) from None
+        raise HTTPException(status_code=400, detail="urls 必须为 JSON 数组") from None
     if not isinstance(urls, list) or any(not isinstance(item, dict) for item in urls):
         raise HTTPException(status_code=400, detail="urls 必须为 JSON 数组")
     if not files and not urls:
-        raise HTTPException(
-            status_code=400, detail="至少提交一个文件或课件 URL"
-        )
+        raise HTTPException(status_code=400, detail="至少提交一个文件或课件 URL")
 
     upload_limit = state.settings.max_upload_mb * 1024 * 1024
     parsed_files: list[tuple[str, str, bytes]] = []
@@ -311,9 +300,7 @@ async def submit_job(request: Request) -> dict:
         content = await upload.read(upload_limit + 1)
         total_size += len(content)
         if len(content) > upload_limit or total_size > upload_limit:
-            raise HTTPException(
-                status_code=413, detail="上传文件超过大小限制"
-            )
+            raise HTTPException(status_code=413, detail="上传文件超过大小限制")
         parsed_files.append((filename, source_type, content))
 
     validated_urls: list[tuple[str, str, str]] = []
@@ -407,11 +394,14 @@ async def list_jobs(request: Request, limit: int = 50, offset: int = 0) -> dict:
             .limit(limit)
             .offset(offset)
         ).all()
-        total = session.scalar(
-            select(func.count())
-            .select_from(ReviewJob)
-            .where(ReviewJob.deleted.is_(False))
-        ) or 0
+        total = (
+            session.scalar(
+                select(func.count())
+                .select_from(ReviewJob)
+                .where(ReviewJob.deleted.is_(False))
+            )
+            or 0
+        )
         return {"items": [_job_json(job) for job in jobs], "total": total}
 
 
@@ -527,9 +517,14 @@ async def list_pages(courseware_id: str, request: Request) -> dict:
         ).all()
         items = []
         for page in pages:
-            issue_count = session.scalar(
-                select(func.count()).select_from(Issue).where(Issue.page_id == page.id)
-            ) or 0
+            issue_count = (
+                session.scalar(
+                    select(func.count())
+                    .select_from(Issue)
+                    .where(Issue.page_id == page.id)
+                )
+                or 0
+            )
             items.append(
                 {
                     "id": page.id,
@@ -569,6 +564,25 @@ async def get_page(page_id: str, request: Request) -> dict:
             "error": page.error,
             "issues": [_issue_json(issue) for issue in issues],
         }
+
+
+@router.post("/pages/{page_id}/rereview")
+async def rereview_page(page_id: str, request: Request) -> dict:
+    body = await request.body()
+    prompt_text = None
+    if body:
+        data = await _request_json(request)
+        if "prompt_text" in data and not isinstance(data["prompt_text"], str):
+            raise HTTPException(status_code=400, detail="审核要求格式无效")
+        prompt_text = data.get("prompt_text")
+    try:
+        return await _state(request).worker.rereview_page(page_id, prompt_text)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except LLMError as exc:
+        raise HTTPException(status_code=502, detail=exc.message) from None
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @router.get("/pages/{page_id}/image")

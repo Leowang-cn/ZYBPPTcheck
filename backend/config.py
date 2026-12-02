@@ -65,6 +65,7 @@ class Settings:
     default_ocr_model: str
     default_review_model: str
     review_with_image: bool
+    brand_mask_regions: tuple[tuple[float, float, float, float], ...]
     export_csv_verbose: bool
 
     @classmethod
@@ -135,6 +136,25 @@ class Settings:
         except (json.JSONDecodeError, ValueError) as exc:
             raise ConfigurationError(f"Invalid LLM_MODELS: {exc}") from None
 
+        try:
+            mask_raw = json.loads(get("BRAND_MASK_REGIONS", "[[0.80,0.0,1.0,0.10]]"))
+            if not isinstance(mask_raw, list):
+                raise ValueError("BRAND_MASK_REGIONS must be a JSON array")
+            mask_regions: list[tuple[float, float, float, float]] = []
+            for region in mask_raw:
+                if (
+                    not isinstance(region, list)
+                    or len(region) != 4
+                    or any(not isinstance(value, (int, float)) for value in region)
+                ):
+                    raise ValueError("mask region must contain four numbers")
+                x0, y0, x1, y1 = (float(value) for value in region)
+                if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+                    raise ValueError("mask coordinates must be within 0..1")
+                mask_regions.append((x0, y0, x1, y1))
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ConfigurationError(f"Invalid BRAND_MASK_REGIONS: {exc}") from None
+
         return cls(
             app_env=app_env,
             port=int(get("PORT", "8000")),
@@ -161,5 +181,6 @@ class Settings:
             default_ocr_model=get("DEFAULT_OCR_MODEL", "fake-ocr"),
             default_review_model=get("DEFAULT_REVIEW_MODEL", "fake-review"),
             review_with_image=_bool(get("REVIEW_WITH_IMAGE", "true")),
+            brand_mask_regions=tuple(mask_regions),
             export_csv_verbose=_bool(get("EXPORT_CSV_VERBOSE", "false")),
         )
