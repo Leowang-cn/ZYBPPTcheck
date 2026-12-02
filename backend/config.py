@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
 
 
 class ConfigurationError(RuntimeError):
@@ -61,6 +61,7 @@ class Settings:
     llm_api_key: str
     llm_concurrency: int
     llm_timeout_s: float
+    llm_aggressive_retry: bool
     llm_models: tuple[dict[str, object], ...]
     default_ocr_model: str
     default_review_model: str
@@ -72,7 +73,7 @@ class Settings:
         cls,
         environ: Mapping[str, str] | None = None,
         env_file: Path | str = ".env",
-    ) -> "Settings":
+    ) -> Settings:
         merged = _dotenv_values(Path(env_file))
         merged.update(dict(os.environ if environ is None else environ))
 
@@ -157,6 +158,7 @@ class Settings:
             llm_api_key=get("LLM_API_KEY"),
             llm_concurrency=int(get("LLM_CONCURRENCY", "8")),
             llm_timeout_s=float(get("LLM_TIMEOUT_S", "180")),
+            llm_aggressive_retry=_bool(get("LLM_AGGRESSIVE_RETRY", "true")),
             llm_models=tuple(models_raw),
             default_ocr_model=get("DEFAULT_OCR_MODEL", "fake-ocr"),
             default_review_model=get("DEFAULT_REVIEW_MODEL", "fake-review"),

@@ -12,7 +12,6 @@ from backend.llm.client import (
     extract_first_json_object,
 )
 
-
 FAKE_KEY = "test-key-never-log-this"
 
 
@@ -86,6 +85,63 @@ def test_retry_429_and_apply_per_model_extra_body(monkeypatch, tmp_path) -> None
     assert len(captured) == 2
     assert captured[-1][2]["thinking"] == {"type": "disabled"}
     assert captured[-1][1]["Authorization"] == f"Bearer {FAKE_KEY}"
+    assert captured[0][1]["x-aggressive-retry"] == "true"
+    assert captured[1][1]["x-aggressive-retry"] == "true"
+
+
+def test_aggressive_retry_header_can_be_disabled(monkeypatch, tmp_path) -> None:
+    captured = []
+    install_client(monkeypatch, [success('{"blocks":[]}')], captured)
+    client = OpenAICompatibleClient(
+        make_settings(tmp_path, LLM_AGGRESSIVE_RETRY="false")
+    )
+
+    result = asyncio.run(client.ocr("vision-test", b"png", "recognize", "norm1000"))
+
+    assert result == {"blocks": []}
+    assert "x-aggressive-retry" not in captured[0][1]
+
+
+def test_empty_content_retries_then_returns_success(monkeypatch, tmp_path) -> None:
+    captured = []
+    install_client(monkeypatch, [success("  \n"), success('{"blocks":[]}')], captured)
+
+    async def no_sleep(_delay):
+        return None
+
+    monkeypatch.setattr("backend.llm.client.asyncio.sleep", no_sleep)
+    client = OpenAICompatibleClient(make_settings(tmp_path))
+
+    result = asyncio.run(client.ocr("vision-test", b"png", "recognize", "norm1000"))
+
+    assert result == {"blocks": []}
+    assert len(captured) == 2
+
+
+def test_repeated_empty_content_has_explicit_error_and_diagnostics(
+    monkeypatch, tmp_path, caplog
+) -> None:
+    captured = []
+    install_client(monkeypatch, [success(" ")] * 3, captured)
+
+    async def no_sleep(_delay):
+        return None
+
+    monkeypatch.setattr("backend.llm.client.asyncio.sleep", no_sleep)
+    client = OpenAICompatibleClient(make_settings(tmp_path))
+    with (
+        caplog.at_level(logging.INFO, logger="backend.llm"),
+        pytest.raises(LLMError) as error,
+    ):
+        asyncio.run(client.ocr("vision-test", b"png", "recognize", "norm1000"))
+
+    assert error.value.code == "empty_model_response"
+    assert str(error.value) == "模型返回空内容"
+    assert error.value.status_code == 200
+    assert len(captured) == 3
+    assert "model=vision-test status=200 empty_content=true retries=2" in caplog.text
+    assert "recognize" not in caplog.text
+    assert FAKE_KEY not in caplog.text
 
 
 def test_response_format_fallback_extracts_first_object(monkeypatch, tmp_path) -> None:
@@ -125,6 +181,55 @@ def test_validation_failure_retries_once(monkeypatch, tmp_path) -> None:
     assert result["blocks"][0]["text"] == "good"
 
 
+def test_invalid_json_uses_repair_retry_and_reports_clear_error(
+    monkeypatch, tmp_path
+) -> None:
+    captured = []
+    delays = []
+    install_client(
+        monkeypatch, [success("not JSON"), success("still not JSON")], captured
+    )
+
+    async def record_sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr("backend.llm.client.asyncio.sleep", record_sleep)
+    client = OpenAICompatibleClient(make_settings(tmp_path))
+    with pytest.raises(LLMError) as error:
+        asyncio.run(client.ocr("vision-test", b"png", "recognize", "norm1000"))
+
+    assert error.value.code == "invalid_model_json"
+    assert str(error.value) == "模型返回内容不是有效 JSON"
+    assert len(captured) == 2
+    assert len(delays) == 1
+    assert delays[0] >= 0.5
+    assert captured[1][2]["messages"][-1]["role"] == "user"
+
+
+def test_invalid_json_structure_reports_clear_error(monkeypatch, tmp_path) -> None:
+    captured = []
+    install_client(
+        monkeypatch,
+        [
+            success('{"blocks":[{"text":"bad","bbox":[0,0,2]}]}'),
+            success('{"blocks":[{"text":"still bad","bbox":[0,0,2]}]}'),
+        ],
+        captured,
+    )
+
+    async def no_sleep(_delay):
+        return None
+
+    monkeypatch.setattr("backend.llm.client.asyncio.sleep", no_sleep)
+    client = OpenAICompatibleClient(make_settings(tmp_path))
+    with pytest.raises(LLMError) as error:
+        asyncio.run(client.ocr("vision-test", b"png", "recognize", "norm1000"))
+
+    assert error.value.code == "invalid_model_json"
+    assert str(error.value) == "模型返回 JSON 结构无效"
+    assert len(captured) == 2
+
+
 def test_platform_error_mapping_and_credentials_are_sanitized(
     monkeypatch, tmp_path, caplog
 ) -> None:
@@ -136,9 +241,8 @@ def test_platform_error_mapping_and_credentials_are_sanitized(
         captured,
     )
     client = OpenAICompatibleClient(make_settings(tmp_path))
-    with caplog.at_level(logging.WARNING):
-        with pytest.raises(LLMError) as error:
-            asyncio.run(client.ocr("vision-test", b"png", "recognize", "norm1000"))
+    with caplog.at_level(logging.WARNING), pytest.raises(LLMError) as error:
+        asyncio.run(client.ocr("vision-test", b"png", "recognize", "norm1000"))
     assert error.value.code == "llm_auth_failed"
     assert secret not in str(error.value)
     assert secret not in caplog.text

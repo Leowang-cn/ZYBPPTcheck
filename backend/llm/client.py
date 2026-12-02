@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import random
+from dataclasses import dataclass
 from typing import Any, TypeVar
 
 import httpx
@@ -17,6 +18,13 @@ from ..config import Settings
 
 logger = logging.getLogger("backend.llm")
 T = TypeVar("T", bound=BaseModel)
+
+
+@dataclass(frozen=True)
+class _ChatResponse:
+    text: str
+    status_code: int
+    retry_count: int
 
 
 class LLMError(RuntimeError):
@@ -125,6 +133,7 @@ class OpenAICompatibleClient:
         self.base_url = settings.llm_base_url.rstrip("/")
         self.api_key = settings.llm_api_key
         self.timeout_s = settings.llm_timeout_s
+        self.aggressive_retry = settings.llm_aggressive_retry
         self.semaphore = asyncio.Semaphore(max(1, settings.llm_concurrency))
         self.models = {str(item.get("name", "")): item for item in settings.llm_models}
         self._without_response_format: set[str] = set()
@@ -194,6 +203,7 @@ class OpenAICompatibleClient:
         messages: list[dict[str, Any]],
         response_type: type[T],
     ) -> T:
+        failure_message = "模型返回内容不是有效 JSON"
         for validation_attempt in range(2):
             current_messages = messages
             if validation_attempt:
@@ -207,16 +217,37 @@ class OpenAICompatibleClient:
                         ),
                     },
                 ]
-            text = await self._chat(model, current_messages)
+            chat_response = await self._chat(model, current_messages)
             try:
-                value = extract_first_json_object(text)
+                value = extract_first_json_object(chat_response.text)
                 return response_type.model_validate(value)
-            except (ValueError, ValidationError):
+            except ValidationError:
+                failure_message = "模型返回 JSON 结构无效"
+                logger.warning(
+                    "LLM JSON validation failed model=%s status=%d "
+                    "empty_content=false retries=%d",
+                    model,
+                    chat_response.status_code,
+                    chat_response.retry_count + validation_attempt,
+                )
                 if validation_attempt:
                     break
-        raise LLMError("invalid_model_json", "模型返回内容无法解析")
+                await self._backoff(validation_attempt)
+            except ValueError:
+                failure_message = "模型返回内容不是有效 JSON"
+                logger.warning(
+                    "LLM JSON validation failed model=%s status=%d "
+                    "empty_content=false retries=%d",
+                    model,
+                    chat_response.status_code,
+                    chat_response.retry_count + validation_attempt,
+                )
+                if validation_attempt:
+                    break
+                await self._backoff(validation_attempt)
+        raise LLMError("invalid_model_json", failure_message)
 
-    async def _chat(self, model: str, messages: list[dict[str, Any]]) -> str:
+    async def _chat(self, model: str, messages: list[dict[str, Any]]) -> _ChatResponse:
         if not self.base_url or not self.api_key:
             raise LLMError("llm_not_configured", "模型服务未配置")
         endpoint = f"{self.base_url}/chat/completions"
@@ -233,6 +264,8 @@ class OpenAICompatibleClient:
             if key not in {"model", "messages", "response_format"}:
                 payload[key] = value
 
+        retry_count = 0
+        saw_empty_content = False
         for attempt in range(3):
             request_payload = dict(payload)
             if model in self._without_response_format:
@@ -248,12 +281,16 @@ class OpenAICompatibleClient:
                     response = await self._post(endpoint, request_payload)
             except httpx.TimeoutException:
                 if attempt == 2:
+                    self._log_diagnostic(model, None, saw_empty_content, retry_count)
                     raise LLMError("llm_timeout", "模型请求超时") from None
+                retry_count += 1
                 await self._backoff(attempt)
                 continue
             except httpx.HTTPError:
                 if attempt == 2:
+                    self._log_diagnostic(model, None, saw_empty_content, retry_count)
                     raise LLMError("llm_unavailable", "模型服务暂不可用") from None
+                retry_count += 1
                 await self._backoff(attempt)
                 continue
 
@@ -271,12 +308,34 @@ class OpenAICompatibleClient:
                     content = payload_out["choices"][0]["message"]["content"]
                     text = _content_text(content)
                 except (KeyError, IndexError, TypeError, ValueError):
+                    self._log_diagnostic(
+                        model, response.status_code, saw_empty_content, retry_count
+                    )
                     raise LLMError(
                         "invalid_model_response", "模型返回格式无效"
                     ) from None
-                if not text:
-                    raise LLMError("empty_model_response", "模型返回内容为空")
-                return text
+                if not text.strip():
+                    saw_empty_content = True
+                    if attempt < 2:
+                        logger.warning(
+                            "LLM empty response retry model=%s status=%d attempt=%d",
+                            model,
+                            response.status_code,
+                            attempt + 1,
+                        )
+                        retry_count += 1
+                        await self._backoff(attempt)
+                        continue
+                    self._log_diagnostic(
+                        model, response.status_code, saw_empty_content, retry_count
+                    )
+                    raise LLMError(
+                        "empty_model_response", "模型返回空内容", response.status_code
+                    )
+                self._log_diagnostic(
+                    model, response.status_code, saw_empty_content, retry_count
+                )
+                return _ChatResponse(text, response.status_code, retry_count)
 
             if retryable and attempt < 2:
                 logger.warning(
@@ -285,20 +344,41 @@ class OpenAICompatibleClient:
                     response.status_code,
                     attempt + 1,
                 )
+                retry_count += 1
                 await self._backoff(attempt)
                 continue
+            self._log_diagnostic(
+                model, response.status_code, saw_empty_content, retry_count
+            )
             code, message = self._map_error(response.status_code, platform_55x)
             raise LLMError(code, message, response.status_code)
         raise LLMError("llm_unavailable", "模型服务暂不可用")
 
+    @staticmethod
+    def _log_diagnostic(
+        model: str,
+        status_code: int | None,
+        empty_content: bool,
+        retry_count: int,
+    ) -> None:
+        logger.info(
+            "LLM response model=%s status=%s empty_content=%s retries=%d",
+            model,
+            status_code,
+            str(empty_content).lower(),
+            retry_count,
+        )
+
     async def _post(self, endpoint: str, payload: dict[str, Any]) -> httpx.Response:
-        async with self.semaphore:
-            async with httpx.AsyncClient(timeout=self.timeout_s) as client:
-                return await client.post(
-                    endpoint,
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                    json=payload,
-                )
+        async with self.semaphore, httpx.AsyncClient(timeout=self.timeout_s) as client:
+            headers = {"Authorization": f"Bearer {self.api_key}"}
+            if self.aggressive_retry:
+                headers["x-aggressive-retry"] = "true"
+            return await client.post(
+                endpoint,
+                headers=headers,
+                json=payload,
+            )
 
     @staticmethod
     async def _backoff(attempt: int) -> None:
