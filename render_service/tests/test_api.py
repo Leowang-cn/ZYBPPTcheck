@@ -4,7 +4,9 @@ import asyncio
 from dataclasses import replace
 import io
 import secrets
+import socket
 import zipfile
+import pytest
 from fastapi.testclient import TestClient
 from render_service.app import app
 
@@ -67,17 +69,21 @@ def test_zip_payload_no_escape(tmp_path, monkeypatch):
     assert response.status_code == 422
 
 
-def test_proxy_dials_validated_ip(monkeypatch):
+@pytest.mark.parametrize("address", ["8.8.8.8", "10.32.140.51"])
+@pytest.mark.parametrize("host_setting", ["allowed_hosts", "resource_hosts"])
+@pytest.mark.parametrize("method", ["CONNECT", "GET"])
+def test_proxy_dials_validated_ip(monkeypatch, address, host_setting, method):
     from render_service.security import BrowserNetworkPolicy
     from render_service.config import Settings
-    from render_service import security
 
     async def exercise():
         connections = []
+        queries = []
         real_open = asyncio.open_connection
 
-        async def resolve(host, port):
-            return ["8.8.8.8"]
+        async def resolver(host, port, **kwargs):
+            queries.append((host, port))
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
 
         async def connect(host, port):
             if host == "127.0.0.1":
@@ -85,21 +91,32 @@ def test_proxy_dials_validated_ip(monkeypatch):
             connections.append((host, port))
             raise OSError("deliberately stop before external network")
 
-        monkeypatch.setattr(security, "resolve_public", resolve)
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolver)
         monkeypatch.setattr(asyncio, "open_connection", connect)
         async with BrowserNetworkPolicy(
-            replace(Settings(), allowed_hosts=("course.example",))
+            replace(
+                Settings(allowed_hosts=(), resource_hosts=()),
+                **{host_setting: ("course.example",)},
+            )
         ) as policy:
             port = policy.server.sockets[0].getsockname()[1]
-            reader, writer = await real_open("127.0.0.1", port)
-            writer.write(
-                b"CONNECT course.example:443 HTTP/1.1\r\nHost: course.example\r\n\r\n"
-            )
-            await writer.drain()
-            assert b"403" in await reader.read(1000)
-            writer.close()
-            await writer.wait_closed()
-        assert connections == [("8.8.8.8", 443)]
+            for _ in range(2):
+                reader, writer = await real_open("127.0.0.1", port)
+                target = (
+                    "course.example:443"
+                    if method == "CONNECT"
+                    else "http://course.example/"
+                )
+                writer.write(
+                    f"{method} {target} HTTP/1.1\r\nHost: course.example\r\n\r\n".encode()
+                )
+                await writer.drain()
+                assert b"403" in await reader.read(1000)
+                writer.close()
+                await writer.wait_closed()
+        expected_port = 443 if method == "CONNECT" else 80
+        assert queries == [("course.example", expected_port)] * 2
+        assert connections == [(address, expected_port)] * 2
 
     asyncio.run(exercise())
 

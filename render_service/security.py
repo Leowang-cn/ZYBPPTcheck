@@ -19,6 +19,12 @@ from .config import Settings
 from .errors import RenderError
 
 logger = logging.getLogger(__name__)
+_RFC1918_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+_IPV4_ZERO_NETWORK = ipaddress.ip_network("0.0.0.0/8")
 
 
 def checked_host(url: str, allowed: tuple[str, ...]) -> str:
@@ -40,17 +46,33 @@ def checked_host(url: str, allowed: tuple[str, ...]) -> str:
         raise RenderError(403, "url_not_allowed") from None
 
 
-def public_ip(value: str) -> bool:
+def public_ip(value: str, *, allow_private: bool = False) -> bool:
+    """Allow public unicast, optionally including only RFC1918 private IPv4."""
     try:
         ip = ipaddress.ip_address(value)
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
-        return ip.is_global and not ip.is_multicast
+        if (
+            ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+            or (ip.version == 4 and ip in _IPV4_ZERO_NETWORK)
+        ):
+            return False
+        if allow_private and isinstance(ip, ipaddress.IPv4Address):
+            if any(ip in network for network in _RFC1918_NETWORKS):
+                return True
+        return ip.is_global
     except ValueError:
         return False
 
 
-async def resolve_public(host: str, port: int) -> list[str]:
+async def resolve_public(
+    host: str, port: int, *, allow_private: bool = False
+) -> list[str]:
+    """Validate every DNS answer; private access requires prior allowlist checking."""
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(
             host, port, type=socket.SOCK_STREAM
@@ -58,7 +80,9 @@ async def resolve_public(host: str, port: int) -> list[str]:
     except OSError:
         raise RenderError(403, "dns_resolution_failed") from None
     addresses = list(dict.fromkeys(str(i[4][0]) for i in infos))
-    if not addresses or not all(public_ip(ip) for ip in addresses):
+    if not addresses or not all(
+        public_ip(ip, allow_private=allow_private) for ip in addresses
+    ):
         raise RenderError(403, "private_network_blocked")
     return addresses
 
@@ -235,7 +259,9 @@ class BrowserNetworkPolicy:
             raise RenderError(403, "url_not_allowed")
         host = checked_host(url, self.settings.allowed_hosts)
         await resolve_public(
-            host, urlsplit(url).port or (443 if urlsplit(url).scheme == "https" else 80)
+            host,
+            urlsplit(url).port or (443 if urlsplit(url).scheme == "https" else 80),
+            allow_private=host in self.settings.allowed_hosts,
         )
         return host
 
@@ -337,7 +363,9 @@ class BrowserNetworkPolicy:
                 host = checked_host(target, self.hosts)
                 port = parsed.port or 80
 
-            addresses = await resolve_public(host, port)
+            addresses = await resolve_public(
+                host, port, allow_private=host in self.hosts
+            )
             remote_reader, remote = await asyncio.wait_for(
                 asyncio.open_connection(addresses[0], port), 15
             )

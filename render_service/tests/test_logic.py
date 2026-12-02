@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 import asyncio
 import io
+import socket
 import zipfile
 import pytest
 from render_service.config import Settings
@@ -47,6 +48,97 @@ def test_step_and_page_decisions():
 )
 def test_private_network(ip):
     assert not public_ip(ip)
+
+
+@pytest.mark.parametrize(
+    "addresses,allowed",
+    [
+        (["10.32.140.51"], True),
+        (["172.16.2.2"], True),
+        (["192.168.1.1"], True),
+        (["::ffff:10.32.140.51"], True),
+        (["8.8.8.8"], True),
+        (["2606:4700:4700::1111"], True),
+        (["10.32.140.50", "10.32.140.51", "8.8.8.8"], True),
+        (["127.0.0.1"], False),
+        (["127.1.2.3"], False),
+        (["169.254.169.254"], False),
+        (["169.254.1.1"], False),
+        (["::1"], False),
+        (["fe80::1"], False),
+        (["::ffff:127.0.0.1"], False),
+        (["::ffff:169.254.169.254"], False),
+        (["0.0.0.0"], False),
+        (["0.1.2.3"], False),
+        (["::"], False),
+        (["224.0.0.1"], False),
+        (["ff02::1"], False),
+        (["240.0.0.1"], False),
+        (["192.0.2.1"], False),
+        (["fc00::1"], False),
+        (["100.74.62.127"], False),
+        (["10.32.140.51", "127.0.0.1"], False),
+        (["8.8.8.8", "::1"], False),
+        ([], False),
+    ],
+)
+def test_whitelisted_network_resolution(monkeypatch, addresses, allowed):
+    from render_service.security import BrowserNetworkPolicy
+
+    async def exercise():
+        async def resolver(host, port, **kwargs):
+            assert (host, port) == ("course.example", 443)
+            return [
+                (
+                    socket.AF_INET6 if ":" in address else socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    6,
+                    "",
+                    (address, port),
+                )
+                for address in addresses
+            ]
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolver)
+        policy = BrowserNetworkPolicy(
+            replace(Settings(), allowed_hosts=("course.example",))
+        )
+        if allowed:
+            assert (
+                await policy.validate_courseware_url("https://course.example/course")
+                == "course.example"
+            )
+        else:
+            with pytest.raises(RenderError) as caught:
+                await policy.validate_courseware_url("https://course.example/course")
+            assert (caught.value.status_code, caught.value.error) == (
+                403,
+                "private_network_blocked",
+            )
+
+    asyncio.run(exercise())
+
+
+def test_non_whitelisted_private_host_is_url_not_allowed(monkeypatch):
+    from render_service.security import BrowserNetworkPolicy
+
+    async def exercise():
+        queries = []
+
+        async def resolver(*args, **kwargs):
+            queries.append(args)
+            return [(2, 1, 6, "", ("10.32.140.51", 443))]
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolver)
+        policy = BrowserNetworkPolicy(
+            replace(Settings(), allowed_hosts=("course.example",))
+        )
+        with pytest.raises(RenderError) as caught:
+            await policy.validate_courseware_url("https://other.example/course")
+        assert (caught.value.status_code, caught.value.error) == (403, "url_not_allowed")
+        assert not queries
+
+    asyncio.run(exercise())
 
 
 def test_hosts_and_cookie():
