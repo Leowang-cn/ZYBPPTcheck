@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import math
+import re
 import unicodedata
 from io import BytesIO
 from typing import Any
@@ -160,23 +161,158 @@ def _valid_box(value: Any) -> bool:
     )
 
 
-def filter_and_dedupe_issues(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+_LATEX_COMMAND = re.compile(r"\\[A-Za-z]+")
+_SELF_CORRECTION = re.compile(
+    r"将\s*[“‘\"「『](.*?)[”’\"」』]\s*误写为\s*"
+    r"[“‘\"「『](.*?)[”’\"」』]",
+    re.DOTALL,
+)
+_OCR_MISTAKE_TERMS = (
+    "误识别",
+    "识别误差",
+    "识别错误",
+    "转写错误",
+    "ocr识别",
+    "ocr误差",
+    "ocr错误",
+    "ocr转写",
+)
+_DROP_RULES = (
+    "production_note",
+    "ocr_mistake",
+    "no_op",
+    "mathtype_missing",
+    "latex_ocr_transcription",
+    "empty_problem",
+    "duplicate",
+    "invalid_issue",
+)
+
+
+def _compact(value: str) -> str:
+    return "".join(character for character in value if not character.isspace())
+
+
+def _source_texts(source_text: dict[str, Any] | None) -> tuple[str, list[str]]:
+    if not isinstance(source_text, dict):
+        return "", []
+    texts: list[str] = []
+    notes: list[str] = []
+    blocks = source_text.get("blocks", [])
+    if isinstance(blocks, list):
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            text = block.get("text")
+            if not isinstance(text, str) or not text:
+                continue
+            texts.append(text)
+            role = str(block.get("role", "")).casefold()
+            block_type = str(block.get("type", "")).casefold()
+            if role == "note" or block_type == "note":
+                notes.append(text)
+    for key in ("notes", "source_notes"):
+        value = source_text.get(key)
+        if isinstance(value, str) and value:
+            texts.append(value)
+            notes.append(value)
+    return "\n".join(texts), notes
+
+
+def _is_production_note(
+    issue: dict[str, Any],
+    prompt_text: str,
+    source_text: dict[str, Any] | None,
+) -> bool:
+    if any(term in prompt_text for term in ("制作备注", "备注残留", "备注")):
+        return False
+    original = _compact(str(issue.get("original_text") or ""))
+    _, note_texts = _source_texts(source_text)
+    if original and any(
+        _compact(note) and (_compact(note) in original or original in _compact(note))
+        for note in note_texts
+    ):
+        return True
+    if str(issue.get("category", "")) != "其他":
+        return False
+    evidence = _compact(
+        str(issue.get("problem") or "") + str(issue.get("reason") or "")
+    )
+    return any(term in evidence for term in ("制作人员", "录制"))
+
+
+def _is_ocr_mistake(issue: dict[str, Any]) -> bool:
+    evidence = _compact(
+        str(issue.get("problem") or "") + str(issue.get("reason") or "")
+    ).casefold()
+    return any(term in evidence for term in _OCR_MISTAKE_TERMS)
+
+
+def _is_self_correction(problem: str) -> bool:
+    match = _SELF_CORRECTION.search(problem)
+    return bool(match and _compact(match.group(1)) == _compact(match.group(2)))
+
+
+def _has_latex_without_source(
+    original: str, source_text: dict[str, Any] | None
+) -> bool:
+    commands = _LATEX_COMMAND.findall(original)
+    if not commands:
+        return False
+    source_content, _ = _source_texts(source_text)
+    compact_original = _compact(original)
+    compact_source = _compact(source_content)
+    return compact_original not in compact_source
+
+
+def filter_and_dedupe_issues(
+    issues: list[dict[str, Any]],
+    prompt_text: str = "",
+    source_text: dict[str, Any] | None = None,
+    warnings: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
     kept = []
     seen: set[tuple[str, str]] = set()
+    dropped = dict.fromkeys(_DROP_RULES, 0)
+    has_mathtype = any("MathType" in str(warning) for warning in (warnings or []))
     for issue in issues:
         if not isinstance(issue, dict):
+            dropped["invalid_issue"] += 1
             continue
-        problem = str(issue.get("problem", "")).strip()
-        original = str(issue.get("original_text", "")).strip()
-        suggestion = str(issue.get("suggestion", "")).strip()
-        if not problem or original == suggestion:
+        problem = str(issue.get("problem") or "").strip()
+        original = str(issue.get("original_text") or "").strip()
+        suggestion = str(issue.get("suggestion") or "").strip()
+        normalized = {
+            **issue,
+            "problem": problem,
+            "original_text": original,
+            "suggestion": suggestion,
+        }
+        if not problem:
+            dropped["empty_problem"] += 1
+            continue
+        if _is_production_note(normalized, prompt_text, source_text):
+            dropped["production_note"] += 1
+            continue
+        if _is_ocr_mistake(normalized):
+            dropped["ocr_mistake"] += 1
+            continue
+        if _compact(original) == _compact(suggestion) or _is_self_correction(problem):
+            dropped["no_op"] += 1
+            continue
+        if has_mathtype and normalized.get("category") == "内容缺失":
+            dropped["mathtype_missing"] += 1
+            continue
+        if _has_latex_without_source(original, source_text):
+            dropped["latex_ocr_transcription"] += 1
             continue
         key = (original, problem)
         if key in seen:
+            dropped["duplicate"] += 1
             continue
         seen.add(key)
-        kept.append({**issue, "original_text": original, "problem": problem})
-    return kept
+        kept.append(normalized)
+    return kept, dropped
 
 
 def ocr_blocks_to_pixels(
@@ -228,6 +364,8 @@ REVIEW_SYSTEM_PROMPT = "\n".join(
         "OCR 结果可能有识别误差；“原文”是课件源文件中提取的内容，"
         "比 OCR 更可靠；两者冲突时以原文为准。",
         "不要把疑似 OCR 识别误差报告为课件错误；如果图片可见，以图片为最终依据。",
+        "公式和符号的 OCR 转写不可靠，不得仅凭 OCR 的公式或符号判错。",
+        "报告任何问题前，被指错的字词必须在图片里可见。",
         "每条问题都必须先在图片中确认 original_text 原样可见；"
         "若差异只来自 OCR 或源文本抽取，直接忽略。",
         "报告“内容缺失”前必须确认图片对应区域确实没有内容，"

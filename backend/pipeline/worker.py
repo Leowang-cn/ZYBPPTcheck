@@ -243,7 +243,17 @@ class JobWorker:
             with Image.open(BytesIO(page_bytes)) as opened:
                 image = opened.copy()
             width, height = image.size
+            warnings = item.get("warnings", [])
             source_text = item.get("source_text")
+            if isinstance(source_text, dict):
+                source_text = {**source_text, "render_warnings": warnings}
+            elif warnings:
+                source_text = {
+                    "kind": "none",
+                    "blocks": [],
+                    "notes": "",
+                    "render_warnings": warnings,
+                }
             image_key = f"jobs/{job_id}/{courseware_id}/pages/{index:03d}.png"
             thumb_key = f"jobs/{job_id}/{courseware_id}/thumbs/{index:03d}.jpg"
             thumb = image.copy()
@@ -294,6 +304,7 @@ class JobWorker:
                 "job_id": job_id,
                 "courseware_id": courseware_id,
                 "display_name": display_name,
+                "warnings": warnings,
             }
 
         ocr_model = self._job_model(job_id, "ocr_model")
@@ -325,7 +336,7 @@ class JobWorker:
                 continue
             review_raw, source_blocks = result
             await self._save_review_result(
-                record, ocr_results[index], review_raw, source_blocks
+                record, ocr_results[index], review_raw, source_blocks, prompt_text
             )
 
         with self.sessions() as session:
@@ -495,8 +506,15 @@ class JobWorker:
         ocr_result: dict[str, Any],
         review_raw: dict[str, Any],
         source_blocks: list[dict[str, Any]],
+        prompt_text: str,
     ) -> None:
-        clean_issues = filter_and_dedupe_issues(review_raw.get("issues", []))
+        clean_issues, drop_counts = filter_and_dedupe_issues(
+            review_raw.get("issues", []),
+            prompt_text,
+            record.get("source_text"),
+            record.get("warnings", []),
+        )
+        logger.info("Issue filter drop counts: %s", drop_counts)
         issue_rows: list[Issue] = []
         marks: list[tuple[int, list]] = []
         for seq, raw_issue in enumerate(clean_issues, start=1):
@@ -536,7 +554,7 @@ class JobWorker:
             if page:
                 page.annotated_image_key = annotated_key
                 page.ocr_result = ocr_result
-                page.review_raw = review_raw
+                page.review_raw = {"issues": clean_issues}
                 page.status = "done"
                 page.error = None
                 page.issues.clear()
@@ -584,6 +602,11 @@ class JobWorker:
                 "width": page.width,
                 "height": page.height,
                 "source_text": page.source_text,
+                "warnings": (
+                    page.source_text.get("render_warnings", [])
+                    if isinstance(page.source_text, dict)
+                    else []
+                ),
                 "image_key": page.image_key,
                 "thumb_key": page.thumb_key,
                 "job_id": job.id,
@@ -646,7 +669,9 @@ class JobWorker:
             self._set_page_error(page_id, safe_error)
             raise LLMError("rereview_failed", safe_error)
         review_raw, source_blocks = result
-        await self._save_review_result(record, current_ocr, review_raw, source_blocks)
+        await self._save_review_result(
+            record, current_ocr, review_raw, source_blocks, prompt_text
+        )
         with self.sessions() as session:
             page = session.get(Page, page_id)
             issues = (
