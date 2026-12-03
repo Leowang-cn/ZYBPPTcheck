@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+from .pipeline.rules import DEFAULT_RULE_THRESHOLDS
 
 
 class ConfigurationError(RuntimeError):
@@ -79,7 +82,9 @@ class Settings:
         "placeholders",
         "spacing",
     )
-    source_text_match_threshold: float = 0.9
+    review_rule_thresholds: tuple[tuple[str, float], ...] = tuple(
+        DEFAULT_RULE_THRESHOLDS.items()
+    )
 
     @classmethod
     def from_env(
@@ -157,17 +162,49 @@ class Settings:
             raise ConfigurationError(f"Invalid LLM_MODELS: {exc}") from None
 
         try:
-            source_text_match_threshold = float(
-                get("SOURCE_TEXT_MATCH_THRESHOLD", "0.9")
-            )
-        except ValueError:
+            thresholds_raw = json.loads(get("REVIEW_RULE_THRESHOLDS", "{}"))
+        except json.JSONDecodeError as exc:
             raise ConfigurationError(
-                "SOURCE_TEXT_MATCH_THRESHOLD must be between 0 and 1"
+                f"Invalid REVIEW_RULE_THRESHOLDS: {exc}"
             ) from None
-        if not 0 < source_text_match_threshold <= 1:
+        if not isinstance(thresholds_raw, dict):
+            raise ConfigurationError("REVIEW_RULE_THRESHOLDS must be an object")
+        unknown_thresholds = set(thresholds_raw) - set(
+            DEFAULT_RULE_THRESHOLDS
+        )
+        if unknown_thresholds:
             raise ConfigurationError(
-                "SOURCE_TEXT_MATCH_THRESHOLD must be between 0 and 1"
+                "Unknown review rule thresholds: "
+                + ", ".join(sorted(unknown_thresholds))
             )
+        thresholds = dict(DEFAULT_RULE_THRESHOLDS)
+        for name, value in thresholds_raw.items():
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ConfigurationError(
+                    f"Review rule threshold {name} must be numeric"
+                )
+            thresholds[name] = float(value)
+        ratio_names = {
+            "page_number_footer_ratio",
+            "numbering_cluster_gap_ratio",
+            "numbering_cluster_x_ratio",
+            "numbering_adjacent_x_ratio",
+            "recognition_match_ratio",
+        }
+        for name, value in thresholds.items():
+            if name in ratio_names:
+                if not 0 < value <= 1:
+                    raise ConfigurationError(
+                        f"Review rule threshold {name} must be between 0 and 1"
+                    )
+            elif value < 1 or not float(value).is_integer():
+                raise ConfigurationError(
+                    f"Review rule threshold {name} must be a positive integer"
+                )
 
         return cls(
             app_env=app_env,
@@ -207,5 +244,5 @@ class Settings:
                     "page_numbers,numbering,punctuation,options,placeholders,spacing",
                 )
             ),
-            source_text_match_threshold=source_text_match_threshold,
+            review_rule_thresholds=tuple(thresholds.items()),
         )

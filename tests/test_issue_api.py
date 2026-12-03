@@ -199,10 +199,9 @@ def test_patch_accepts_text_limit_and_distinguishes_content_edits(
     "category",
     [
         "错别字",
-        "标点",
-        "知识性",
-        "题答不一致",
-        "格式",
+        "标点与格式",
+        "知识性错误",
+        "题答一致性",
         "其他",
     ],
 )
@@ -400,7 +399,7 @@ def test_submit_edit_add_confirm_and_export_workflow(monkeypatch, tmp_path):
         assert issue["bbox"]
 
         edited_fields = {
-            "category": "知识性",
+            "category": "知识性错误",
             "severity": "high",
             "original_text": "编辑后的原文",
             "problem": "编辑后的问题说明",
@@ -419,7 +418,7 @@ def test_submit_edit_add_confirm_and_export_workflow(monkeypatch, tmp_path):
         assert patched.json()["bbox"] == issue["bbox"]
 
         manual_fields = {
-            "category": "格式",
+            "category": "标点与格式",
             "severity": "medium",
             "original_text": "手动原文",
             "problem": "手动新增的问题",
@@ -457,7 +456,7 @@ def test_submit_edit_add_confirm_and_export_workflow(monkeypatch, tmp_path):
         assert rows[1] == [
             "lesson.pptx",
             "1",
-            "知识性",
+            "知识性错误",
             "编辑后的问题说明",
             "编辑后的建议",
             "是",
@@ -465,7 +464,7 @@ def test_submit_edit_add_confirm_and_export_workflow(monkeypatch, tmp_path):
         assert rows[2] == [
             "lesson.pptx",
             "1",
-            "格式",
+            "标点与格式",
             "手动新增的问题",
             "手动建议",
             "否",

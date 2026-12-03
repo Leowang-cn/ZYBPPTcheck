@@ -54,6 +54,17 @@ def test_plain_numbers_in_body_are_not_page_numbers() -> None:
     assert not run_rules([page(1, "3"), page(2, "5")], only("page_numbers"))
 
 
+def test_page_numbers_must_be_visible_in_source_text() -> None:
+    pages = [page(1), page(2)]
+    for item, text in zip(pages, ("1/2", "1/2")):
+        item["ocr_result"] = {
+            "blocks": [
+                {"text": text, "bbox": [900, 550, 980, 580]},
+            ]
+        }
+    assert not run_rules(pages, only("page_numbers"))
+
+
 def test_body_fractions_are_not_displayed_page_numbers() -> None:
     assert not run_rules(
         [page(1, "分数运算", "1/2", "3 / 5")], only("page_numbers")
@@ -72,10 +83,10 @@ def test_fraction_style_page_numbers_in_footer_remain_checked() -> None:
 @pytest.mark.parametrize(
     ("texts", "kind"),
     [
-        (["性质1", "性质3"], "跳号"),
-        (["例1", "例题1"], "重复"),
-        (["练习三", "练习二"], "顺序颠倒"),
-        (["① 第一步\n③ 第三步"], "跳号"),
+        (["性质1\n性质2\n性质4"], "跳号"),
+        (["例1\n例题2\n例3\n例题3"], "重复"),
+        (["练习三\n练习一\n练习二"], "顺序颠倒"),
+        (["① 第一步\n② 第二步\n④ 第四步"], "跳号"),
     ],
 )
 def test_numbering_reports_specific_sequence_problems(
@@ -88,7 +99,10 @@ def test_numbering_reports_specific_sequence_problems(
 
 
 def test_label_sequences_cross_pages_but_circled_steps_restart() -> None:
-    pages = [page(1, "性质1", "① 一\n② 二"), page(2, "性质3", "① 一\n② 二")]
+    pages = [
+        page(1, "性质1\n性质2", "① 一\n② 二"),
+        page(2, "性质4", "① 一\n② 二"),
+    ]
     issues = run_rules(pages, only("numbering"))
     assert len(issues) == 1
     assert issues[0]["page_index"] == 2
@@ -102,17 +116,29 @@ def test_normal_numbered_reference_is_not_a_new_numbered_item() -> None:
     )
 
 
+def test_numbering_must_be_visible_in_source_text() -> None:
+    item = page(1)
+    item["ocr_result"] = {
+        "blocks": [
+            {"text": "性质1\n性质3\n性质4", "bbox": [20, 20, 800, 180]}
+        ]
+    }
+    assert not run_rules([item], only("numbering"))
+
+
 def test_circled_answer_combinations_are_not_sequential_items() -> None:
     assert not run_rules([page(1, "A.①② B.①③ C.②③ D.①②③")], only("numbering"))
 
 
 def test_pairing_across_blocks_and_math_intervals() -> None:
-    good = page(1, "他说：“正确", "结论。”", "范围：(0,1]。")
+    good = page(1, "他说：“正确结论。”", "范围：(0,1]。")
     assert not run_rules([good], only("punctuation"))
+    split = page(1, "他说：“正确", "结论。”")
+    assert len(run_rules([split], only("punctuation"))) == 2
     bad = page(2, "【方法（第一步】", "他说「结论。")
     issues = run_rules([bad], only("punctuation"))
     assert len(issues) == 2
-    assert all(issue["category"] == "标点配对" for issue in issues)
+    assert all(issue["category"] == "标点与格式" for issue in issues)
 
 
 def test_english_punctuation_inside_chinese_is_reported() -> None:
@@ -124,6 +150,13 @@ def test_english_punctuation_inside_chinese_is_reported() -> None:
     assert issues[0]["original_text"] == "已知:两个数,求它们的和。"
 
 
+def test_mixed_english_punctuation_must_be_in_one_paragraph() -> None:
+    assert not run_rules(
+        [page(1, "已知:两个数", "求它们的和，结果正确。")],
+        only("punctuation"),
+    )
+
+
 def test_options_find_missing_and_duplicate_labels() -> None:
     issues = run_rules(
         [page(1, "下列正确的有几个？", "A. 1", "C. 2", "C. 3", "D. 4")],
@@ -132,6 +165,16 @@ def test_options_find_missing_and_duplicate_labels() -> None:
     assert len(issues) == 1
     assert "缺少 B" in issues[0]["evidence"]
     assert "重复 C" in issues[0]["evidence"]
+
+
+def test_option_rule_ignores_answer_marker_and_three_complete_choices() -> None:
+    assert not run_rules(
+        [page(1, "下列正确的有几个？", "B")], only("options")
+    )
+    assert not run_rules(
+        [page(1, "下列正确的有几个？", "A.甲 B.乙 C.丙")],
+        only("options"),
+    )
 
 
 def test_explicit_option_count_and_multiple_complete_questions() -> None:
@@ -166,6 +209,13 @@ def test_placeholders_preserve_answer_blanks_and_decorations() -> None:
     ]
 
 
+def test_placeholder_threshold_keeps_short_underscores_as_answer_blanks() -> None:
+    assert not run_rules(
+        [page(1, "標題：___", "填空：________", "答案：________")],
+        only("placeholders"),
+    )
+
+
 def test_answer_blank_whitelist_uses_other_blocks_on_page() -> None:
     issues = run_rules(
         [
@@ -187,6 +237,12 @@ def test_spacing_requires_conflicting_styles_on_same_page() -> None:
         "同一页中文与数字之间的空格不一致",
         "同一页数字与单位之间的空格不一致",
     }
+
+
+def test_spacing_does_not_mix_letter_directions_or_single_examples() -> None:
+    assert not run_rules(
+        [page(1, 'a > b 读作 “ a 大于 b ”', "性质2")], only("spacing")
+    )
 
 
 def test_source_punctuation_overrides_ocr_transcription() -> None:
@@ -273,10 +329,62 @@ def test_full_nature_titles_are_numbered_but_solution_references_are_not():
     pages = [
         page(1, "不等式的基本性质1"),
         page(2, "不等式的基本性质1", "正确。依据：性质1，两边同加2。"),
+        page(3, "不等式的基本性质2"),
     ]
     issues = run_rules(pages, only("numbering"))
-    assert len(issues) == 1
-    assert issues[0]["original_text"] == "不等式的基本性质1"
+    assert not issues
+
+
+def test_stage6_real_false_positive_rule_samples_stay_silent() -> None:
+    examples = [
+        [page(3, "下列正确的式子是", "A. x", "B")],
+        [page(7, "不等式的基本性质1"), page(8, "不等式的基本性质2")],
+        [page(13, "例1 判断下列变形是否正确")],
+        [
+            {
+                "index": 16,
+                "width": 1800,
+                "height": 1080,
+                "source_text": {
+                    "blocks": [
+                        {
+                            "text": "不等式性质3\n不等式性质4",
+                            "bbox": [820, 380, 1130, 530],
+                        },
+                        {
+                            "text": "不等式性质2",
+                            "bbox": [290, 400, 545, 490],
+                        },
+                        {
+                            "text": "不等式性质3\n不等式性质5",
+                            "bbox": [260, 660, 570, 810],
+                        },
+                        {
+                            "text": "不等式性质2\n不等式性质4",
+                            "bbox": [850, 660, 1100, 745],
+                        },
+                    ]
+                },
+            }
+        ],
+        [page(4, "a > b 读作 “ a 大于 b ”")],
+        [page(16, "不等式性质2\n不等式性质4")],
+    ]
+    assert not run_rules(examples[0], only("options"))
+    for pages in examples[1:4]:
+        assert not run_rules(pages, only("numbering"))
+    for pages in examples[4:]:
+        assert not run_rules(pages, only("spacing"))
+
+
+def test_rule_thresholds_are_configurable() -> None:
+    candidate = [page(1, "性质1\n性质3")]
+    assert not run_rules(candidate, only("numbering"))
+    assert len(run_rules(
+        candidate,
+        only("numbering"),
+        {"numbering_min_events": 2},
+    )) == 1
 
 
 def test_known_decorative_logo_is_not_used_for_spacing_comparison():

@@ -19,23 +19,33 @@ def test_dotenv_values_are_overridden_by_environment(tmp_path: Path) -> None:
     assert settings.data_dir == tmp_path / "data"
     assert settings.second_review_enabled is True
     assert settings.second_review_model == "qwen3.7-max"
-    assert settings.source_text_match_threshold == 0.9
+    assert dict(settings.review_rule_thresholds)["numbering_min_events"] == 3
 
 
-def test_source_text_match_threshold_is_configurable(tmp_path: Path) -> None:
+def test_rule_thresholds_are_configurable(tmp_path: Path) -> None:
     settings = Settings.from_env(
-        {"SOURCE_TEXT_MATCH_THRESHOLD": "0.95"}, tmp_path / "missing.env"
+        {
+            "REVIEW_RULE_THRESHOLDS": (
+                '{"numbering_min_events":4,"recognition_match_ratio":0.95}'
+            )
+        },
+        tmp_path / "missing.env",
     )
-    assert settings.source_text_match_threshold == 0.95
+    assert dict(settings.review_rule_thresholds)["numbering_min_events"] == 4
+    assert dict(settings.review_rule_thresholds)["recognition_match_ratio"] == 0.95
 
 
-@pytest.mark.parametrize("threshold", ["0", "1.1", "invalid"])
-def test_invalid_source_text_match_threshold_is_rejected(
+@pytest.mark.parametrize(
+    "threshold", ["not-json", "[]", '{"unknown":1}', '{"options_min_labels":0}']
+)
+def test_invalid_rule_thresholds_are_rejected(
     tmp_path: Path, threshold: str
 ) -> None:
-    with pytest.raises(ConfigurationError, match="SOURCE_TEXT_MATCH_THRESHOLD"):
+    with pytest.raises(
+        ConfigurationError, match="REVIEW_RULE_THRESHOLDS|threshold"
+    ):
         Settings.from_env(
-            {"SOURCE_TEXT_MATCH_THRESHOLD": threshold},
+            {"REVIEW_RULE_THRESHOLDS": threshold},
             tmp_path / "missing.env",
         )
 

@@ -8,6 +8,8 @@ import re
 import unicodedata
 from typing import Any
 
+from .categories import normalize_category
+
 
 def bbox_to_pixels(
     bbox: Any, bbox_format: str, width: int, height: int
@@ -236,7 +238,9 @@ def _source_drop_rule(
     warnings: list[str] | None,
     match_threshold: float,
 ) -> str | None:
-    if issue.get("source") == "rule":
+    if issue.get("source") == "rule" or "rule" in (
+        issue.get("sources") or []
+    ):
         return None
     if not isinstance(source_text, dict):
         return None
@@ -367,6 +371,7 @@ def filter_and_dedupe_issues(
         suggestion = str(issue.get("suggestion") or "").strip()
         normalized = {
             **issue,
+            "category": normalize_category(issue.get("category")),
             "problem": problem,
             "original_text": original,
             "suggestion": suggestion,

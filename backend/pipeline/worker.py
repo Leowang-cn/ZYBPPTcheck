@@ -433,6 +433,7 @@ class JobWorker:
                 name: name in self.settings.review_enabled_rules
                 for name in RULE_NAMES
             },
+            dict(self.settings.review_rule_thresholds),
         ):
             results.setdefault(issue["page_index"], []).append(issue)
         return results
@@ -672,7 +673,9 @@ class JobWorker:
             prompt_text,
             record.get("source_text"),
             record.get("warnings", []),
-            source_match_threshold=self.settings.source_text_match_threshold,
+            source_match_threshold=dict(self.settings.review_rule_thresholds)[
+                "recognition_match_ratio"
+            ],
         )
         logger.info("Issue filter drop counts: %s", drop_counts)
         issue_rows: list[Issue] = []

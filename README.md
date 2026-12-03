@@ -53,7 +53,7 @@ npm run build
 
 阶段 6 使用“宁可多报、不能漏报”的审核策略。每页默认由主模型看图审核、第二模型审核 OCR 与源文件原文；第二模型支持视觉时也传图片。配置 `SECOND_REVIEW_ENABLED=true`、`SECOND_REVIEW_MODEL=qwen3.7-max`，并在 `LLM_MODELS` 中配置该模型。两路问题取并集，合并相同原文且描述相似的问题，保留来源和各路原始结果；可信度只用于排序。单路失败时保留成功结果并标记页面待重试。未配置真实服务的 FakeLLM 开发流程使用两路假模型。
 
-确定性检查默认全部启用：显示页码、编号、标点、选项、占位符、同页空格一致性。通过 `REVIEW_ENABLED_RULES` 的逗号清单单独开关规则，名字见 `.env.example`。正常作答横线、教学留白、装饰和制作备注仍有白名单；MathType 或公式重叠警告仅显示核对提示。SQLite 启动时幂等补充 `issue.sources`、`confidence`、`evidence`，历史问题保留。
+确定性检查默认全部启用：显示页码、同页或相邻页可见编号清单、段落标点、明确选项题、占位符、同页格式一致性。通过 `REVIEW_ENABLED_RULES` 单独开关规则；`REVIEW_RULE_THRESHOLDS` 可配置各规则阈值。类别输出统一映射到固定枚举。PPTX/DOM 有可用源文本且页面无 MathType 警告时，会交叉核对模型引用原文：仅标点、空白或字宽差异记入 `recognition_artifact`，源文无对应文字记入 `text_not_in_source`；规则问题、无 DOM 页面、空源文本及 MathType 页面不启用。正常作答横线、教学留白、装饰和制作备注仍有白名单。SQLite 启动时幂等补充 `issue.sources`、`confidence`、`evidence`，历史问题保留。
 
 已配置真实模型与渲染服务后，可运行定稿和植错课件验收（会产生真实模型调用费用）：
 

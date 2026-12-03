@@ -19,32 +19,12 @@ from sqlalchemy.orm import Session
 from .export import build_images_zip, file_chunks, issues_csv
 from .llm.client import LLMError
 from .models import Courseware, Issue, Page, PromptTemplate, ReviewJob, new_id
+from .pipeline.categories import CATEGORY_ENUM
 from .storage import safe_filename
 
 router = APIRouter(prefix="/api")
 
-ISSUE_CATEGORIES = {
-    "错别字",
-    "标点",
-    "语病",
-    "知识性",
-    "知识性错误",
-    "公式与符号",
-    "数字与单位",
-    "图文一致性",
-    "题答不一致",
-    "编号连续性",
-    "页码与页数",
-    "页面残留",
-    "内容缺失",
-    "格式",
-    "其他",
-    "标点与全半角",
-    "标点配对",
-    "选项完整性",
-    "全半角与空格",
-    "公式错误",
-}
+ISSUE_CATEGORIES = set(CATEGORY_ENUM)
 RENDER_DISTORTION_MESSAGE = (
     "该页含公式对象，转换后可能有排版失真，请对照原课件核对"
 )

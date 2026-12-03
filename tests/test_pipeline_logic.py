@@ -204,6 +204,15 @@ def test_source_text_filter_skips_rule_issues() -> None:
     assert kept[0]["source"] == "rule"
     assert dropped["text_not_in_source"] == 0
 
+    issue["source"] = "model"
+    issue["sources"] = ["qwen3.6-plus", "rule"]
+    kept, dropped = filter_and_dedupe_issues(
+        [issue],
+        source_text={"kind": "pptx", "blocks": [{"text": "性质3"}]},
+    )
+    assert len(kept) == 1
+    assert dropped["text_not_in_source"] == 0
+
 
 def test_production_notes_are_kept_when_prompt_explicitly_requests_them() -> (
     None
@@ -236,7 +245,9 @@ def test_latex_ocr_transcription_is_retained_when_source_contains_it() -> None:
     kept, dropped = filter_and_dedupe_issues(
         [issue], source_text={"blocks": [{"text": r"\not>"}]}
     )
-    assert kept == [issue]
+    assert len(kept) == 1
+    assert kept[0]["category"] == "公式与符号"
+    assert kept[0]["original_text"] == issue["original_text"]
     assert not any(dropped.values())
 
 
@@ -321,7 +332,9 @@ def test_mentioning_or_negating_ocr_does_not_hide_a_real_defect():
         "suggestion": "不等式",
     }
     kept, drops = filter_and_dedupe_issues([issue])
-    assert kept == [issue]
+    assert len(kept) == 1
+    assert kept[0]["category"] == "其他"
+    assert kept[0]["original_text"] == issue["original_text"]
     assert drops["ocr_mistake"] == 0
 
 
