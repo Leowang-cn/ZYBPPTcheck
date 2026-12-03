@@ -33,6 +33,7 @@ from .logic import (
     source_blocks_for_model,
 )
 from .union import confidence_value, merge_issues
+from .rules import RULE_NAMES, run_rules
 
 logger = logging.getLogger("backend.pipeline")
 
@@ -312,12 +313,17 @@ class JobWorker:
         prompt_text = self._job_model(job_id, "prompt_text")
         ocr_results.update(await self._run_page_ocr(page_records, ocr_model))
         self._persist_ocr_results(page_records, ocr_results)
+        for index, record in page_records.items():
+            if index not in ocr_results:
+                record["ocr_error"] = "页面 OCR 失败，已继续按图片和源文件原文审核"
+                ocr_results[index] = {"blocks": []}
 
         reviewable = {
             index: record
             for index, record in page_records.items()
             if index in ocr_results
         }
+        rule_issues = self._courseware_rule_issues(courseware_id)
         review_results = await self._run_page_reviews(
             reviewable,
             ocr_results,
@@ -335,6 +341,10 @@ class JobWorker:
             if result is None:
                 continue
             review_raw, source_blocks = result
+            review_raw["issues"] = merge_issues([
+                *review_raw.get("issues", []),
+                *rule_issues.get(index, []),
+            ])
             await self._save_review_result(
                 record, ocr_results[index], review_raw, source_blocks, prompt_text
             )
@@ -362,6 +372,23 @@ class JobWorker:
         with self.sessions() as session:
             job = session.get(ReviewJob, job_id)
             return str(getattr(job, field, "") if job else "")
+
+    def _courseware_rule_issues(
+        self, courseware_id: str
+    ) -> dict[int, list[dict[str, Any]]]:
+        with self.sessions() as session:
+            pages = session.scalars(select(Page).where(
+                Page.courseware_id == courseware_id
+            ).order_by(Page.index)).all()
+            records = [{"index": page.index, "width": page.width,
+                        "height": page.height, "source_text": page.source_text,
+                        "ocr_result": page.ocr_result} for page in pages]
+        results: dict[int, list[dict[str, Any]]] = {}
+        for issue in run_rules(records, {
+            name: name in self.settings.review_enabled_rules for name in RULE_NAMES
+        }):
+            results.setdefault(issue["page_index"], []).append(issue)
+        return results
 
     def _model_config(self, name: str, required_role: str) -> dict[str, Any]:
         if name.startswith("fake-"):
@@ -498,6 +525,8 @@ class JobWorker:
             issues: list[dict[str, Any]] = []
             outputs: dict[str, Any] = {}
             errors: dict[str, str] = {}
+            if record.get("ocr_error"):
+                errors["ocr"] = record["ocr_error"]
             for name, result in zip(model_names, results):
                 if isinstance(result, Exception):
                     errors[name] = self._safe_page_error(result, "审核")
@@ -545,6 +574,8 @@ class JobWorker:
             bbox, bbox_source = locate_issue(
                 raw_issue, ocr_result.get("blocks", []), source_blocks
             )
+            if raw_issue.get("source") == "rule" and raw_issue.get("bbox"):
+                bbox, bbox_source = [raw_issue["bbox"]], "rule"
             reason = str(raw_issue.get("reason") or "")
             if not bbox:
                 reason = (reason + "；整页核对：未能匹配具体文字框，请对照本页"
@@ -709,6 +740,10 @@ class JobWorker:
             self._set_page_error(page_id, safe_error)
             raise LLMError("rereview_failed", safe_error)
         review_raw, source_blocks = result
+        rules = self._courseware_rule_issues(record["courseware_id"])
+        review_raw["issues"] = merge_issues([
+            *review_raw.get("issues", []), *rules.get(page_index, []),
+        ])
         await self._save_review_result(
             record, current_ocr, review_raw, source_blocks, prompt_text
         )

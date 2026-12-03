@@ -69,6 +69,10 @@ class Settings:
     export_csv_verbose: bool
     second_review_model: str = "qwen3.7-max"
     second_review_enabled: bool = True
+    review_enabled_rules: tuple[str, ...] = (
+        "page_numbers", "numbering", "punctuation", "options", "placeholders",
+        "spacing",
+    )
 
     @classmethod
     def from_env(
@@ -168,4 +172,8 @@ class Settings:
             export_csv_verbose=_bool(get("EXPORT_CSV_VERBOSE", "false")),
             second_review_model=get("SECOND_REVIEW_MODEL", "qwen3.7-max"),
             second_review_enabled=_bool(get("SECOND_REVIEW_ENABLED", "true")),
+            review_enabled_rules=_csv(get(
+                "REVIEW_ENABLED_RULES",
+                "page_numbers,numbering,punctuation,options,placeholders,spacing",
+            )),
         )
