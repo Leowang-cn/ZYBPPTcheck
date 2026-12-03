@@ -20,18 +20,27 @@ def test_dotenv_values_are_overridden_by_environment(tmp_path: Path) -> None:
     assert settings.second_review_enabled is True
     assert settings.second_review_model == "qwen3.7-max"
     assert dict(settings.review_rule_thresholds)["numbering_min_events"] == 3
+    assert (
+        dict(settings.review_rule_thresholds)["numbering_adjacent_min_events"]
+        == 2
+    )
 
 
 def test_rule_thresholds_are_configurable(tmp_path: Path) -> None:
     settings = Settings.from_env(
         {
             "REVIEW_RULE_THRESHOLDS": (
-                '{"numbering_min_events":4,"recognition_match_ratio":0.95}'
+                '{"numbering_min_events":4,"numbering_adjacent_min_events":3,'
+                '"recognition_match_ratio":0.95}'
             )
         },
         tmp_path / "missing.env",
     )
     assert dict(settings.review_rule_thresholds)["numbering_min_events"] == 4
+    assert (
+        dict(settings.review_rule_thresholds)["numbering_adjacent_min_events"]
+        == 3
+    )
     assert dict(settings.review_rule_thresholds)["recognition_match_ratio"] == 0.95
 
 

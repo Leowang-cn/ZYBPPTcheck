@@ -107,6 +107,41 @@ def test_label_sequences_cross_pages_but_circled_steps_restart() -> None:
     assert "性质" in issues[0]["problem"]
 
 
+def test_two_number_events_across_pages_trigger_numbering_check() -> None:
+    pages = [page(1, "性质1"), page(2, "性质1")]
+    issues = run_rules(pages, only("numbering"))
+    assert len(issues) == 1
+    assert issues[0]["page_index"] == 2
+    assert "重复" in issues[0]["problem"]
+
+
+def test_same_column_number_events_skip_an_intervening_other_column() -> None:
+    first, intervening, last = (
+        page(6, "性质1"),
+        page(7, "性质1"),
+        page(8, "性质1"),
+    )
+    first["source_text"]["blocks"][0]["bbox"] = [200, 20, 400, 50]
+    intervening["source_text"]["blocks"][0]["bbox"] = [600, 20, 800, 50]
+    last["source_text"]["blocks"][0]["bbox"] = [205, 20, 405, 50]
+    issues = run_rules([first, intervening, last], only("numbering"))
+    assert len(issues) == 1
+    assert issues[0]["page_index"] == 8
+    assert "重复" in issues[0]["problem"]
+
+
+def test_two_number_events_on_one_page_do_not_trigger_numbering_check() -> None:
+    assert not run_rules([page(1, "性质1", "性质3")], only("numbering"))
+
+
+def test_three_number_events_on_one_page_trigger_numbering_check() -> None:
+    issues = run_rules(
+        [page(1, "性质1", "性质3", "性质4")], only("numbering")
+    )
+    assert len(issues) == 1
+    assert "跳号" in issues[0]["problem"]
+
+
 def test_normal_numbered_reference_is_not_a_new_numbered_item() -> None:
     assert not run_rules(
         [page(1, "性质1", "性质2", "根据性质1可以证明")],
@@ -337,14 +372,16 @@ def test_finding_has_actual_quoted_text_and_pixel_box() -> None:
     assert issue["location_note"] == ""
 
 
-def test_full_nature_titles_are_numbered_but_solution_references_are_not():
+def test_full_nature_title_duplicates_are_checked_not_body_references():
     pages = [
         page(1, "不等式的基本性质1"),
         page(2, "不等式的基本性质1", "正确。依据：性质1，两边同加2。"),
         page(3, "不等式的基本性质2"),
     ]
     issues = run_rules(pages, only("numbering"))
-    assert not issues
+    assert len(issues) == 1
+    assert issues[0]["page_index"] == 2
+    assert "重复" in issues[0]["problem"]
 
 
 def test_stage6_real_false_positive_rule_samples_stay_silent() -> None:
@@ -401,6 +438,11 @@ def test_rule_thresholds_are_configurable() -> None:
             )
         )
         == 1
+    )
+    assert not run_rules(
+        [page(1, "性质1"), page(2, "性质1")],
+        only("numbering"),
+        {"numbering_adjacent_min_events": 3},
     )
 
 

@@ -28,6 +28,7 @@ RULE_NAMES = (
 DEFAULT_RULE_THRESHOLDS: dict[str, float] = {
     "page_number_footer_ratio": 0.8,
     "numbering_min_events": 3,
+    "numbering_adjacent_min_events": 2,
     "numbering_cluster_gap_ratio": 0.1,
     "numbering_cluster_x_ratio": 0.25,
     "numbering_adjacent_x_ratio": 0.1,
@@ -454,6 +455,7 @@ def _numbering(
     pages: list[_Page], thresholds: Mapping[str, float]
 ) -> list[dict[str, Any]]:
     minimum = int(thresholds["numbering_min_events"])
+    adjacent_minimum = int(thresholds["numbering_adjacent_min_events"])
     gap_ratio = thresholds["numbering_cluster_gap_ratio"]
     x_ratio = thresholds["numbering_cluster_x_ratio"]
     by_page_and_label: dict[tuple[int, str], list[_NumberEvent]] = {}
@@ -474,24 +476,32 @@ def _numbering(
     for page_index, label in clusters:
         if label == "圈号":
             continue
-        adjacent = clusters.get((page_index + 1, label), [])
         for left in clusters[(page_index, label)]:
-            for right in adjacent:
-                left_x = _event_position(left[-1])[2]
-                right_x = _event_position(right[0])[2]
-                if (
-                    len(left) < minimum
-                    and len(right) < minimum
-                    and len(left) + len(right) >= minimum
-                    and left_x != float("inf")
-                    and right_x != float("inf")
+            # Another column can occupy the intervening slide; compare the
+            # next same-column heading within one slide of that gap.
+            for page_gap in (1, 2):
+                adjacent = clusters.get((page_index + page_gap, label), [])
+                matching = [
+                    right
+                    for right in adjacent
+                    if _event_position(left[-1])[2] != float("inf")
+                    and _event_position(right[0])[2] != float("inf")
                     and _within_column(
                         left[-1],
                         right[0],
                         thresholds["numbering_adjacent_x_ratio"],
                     )
-                ):
-                    issues.extend(_sequence_issues(left + right, seen))
+                ]
+                if not matching:
+                    continue
+                for right in matching:
+                    if (
+                        len(left) < minimum
+                        and len(right) < minimum
+                        and len(left) + len(right) >= adjacent_minimum
+                    ):
+                        issues.extend(_sequence_issues(left + right, seen))
+                break
     return issues
 
 
