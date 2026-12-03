@@ -70,6 +70,18 @@ class ReviewIssue(BaseModel):
     reason: str = Field(default="", max_length=500)
     suggestion: str = Field(default="", max_length=500)
     block_ids: list[str] = Field(default_factory=list)
+    confidence: float = 0.5
+    evidence: str | None = None
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def normalize_confidence(cls, value: Any) -> float:
+        """Bad or missing self-assessments never invalidate an issue."""
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return 0.5
+        return max(0.0, min(1.0, number)) if math.isfinite(number) else 0.5
 
 
 class ReviewResponse(BaseModel):

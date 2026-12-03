@@ -10,6 +10,8 @@ from backend.pipeline.logic import (
 def test_review_prompt_requires_visual_confirmation_for_words_and_symbols() -> None:
     assert "公式和符号的 OCR 转写不可靠" in REVIEW_SYSTEM_PROMPT
     assert "被指错的字词必须在图片里可见" in REVIEW_SYSTEM_PROMPT
+    assert "不允许因为把握不大而省略" in REVIEW_SYSTEM_PROMPT
+    assert "confidence" in REVIEW_SYSTEM_PROMPT
 
 
 def test_bbox_coordinate_conversion_for_norm1000_and_pixels() -> None:
@@ -107,15 +109,16 @@ def test_issue_filtering_and_deduplication() -> None:
         warnings=["含 1 个 MathType 公式，原文缺失，依赖 OCR"],
     )
     assert [(item["original_text"], item["problem"]) for item in result] == [
+        ("不 等 式", "原词和建议相同"),
+        ("情形", "将“情形”误写为“情形”"),
+        ("公式为空", "源文本中公式内容缺失"),
+        (r"\not>", "公式写错"),
         ("a", "typo"),
         ("z", "other"),
     ]
     assert dropped == {
         "production_note": 2,
         "ocr_mistake": 1,
-        "no_op": 2,
-        "mathtype_missing": 1,
-        "latex_ocr_transcription": 1,
         "empty_problem": 1,
         "duplicate": 1,
         "invalid_issue": 1,
@@ -152,7 +155,7 @@ def test_latex_ocr_transcription_is_retained_when_source_contains_it() -> None:
         [issue], source_text={"blocks": [{"text": r"\not>"}]}
     )
     assert kept == [issue]
-    assert dropped["latex_ocr_transcription"] == 0
+    assert not any(dropped.values())
 
 
 def test_ocr_block_ids_are_stable_and_invalid_boxes_removed() -> None:
@@ -171,3 +174,16 @@ def test_ocr_block_ids_are_stable_and_invalid_boxes_removed() -> None:
         "id": "b1",
     }
     assert blocks[1] == {"text": "bad", "id": "b2"}
+
+
+def test_confidence_is_optional_and_never_filters_candidates() -> None:
+    from backend.llm.client import ReviewIssue
+
+    for value, expected in [(None, 0.5), ("unknown", 0.5), (0.0, 0.0),
+                            (2, 1.0), (float("nan"), 0.5)]:
+        issue = ReviewIssue(original_text="具体文字", problem="待人工核对",
+                            confidence=value).model_dump()
+        assert issue["confidence"] == expected
+        kept, _ = filter_and_dedupe_issues([issue])
+        assert len(kept) == 1
+    assert ReviewIssue().confidence == 0.5
