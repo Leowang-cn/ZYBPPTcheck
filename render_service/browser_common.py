@@ -15,6 +15,30 @@ from .errors import RenderError
 
 DISABLE_MOTION = "*{animation-duration:0s!important;transition-duration:0s!important;animation-delay:0s!important}"
 
+# Install before navigation: heavy decks often keep the main thread busy with
+# requestAnimationFrame / setInterval loops, which starves screenshot capture.
+# Allow the first frames (initial layout and entrance animations), then stop.
+ANIMATION_GUARD = """
+(() => {
+  try {
+    const raf = window.requestAnimationFrame.bind(window);
+    let frames = 0;
+    window.requestAnimationFrame = (cb) => {
+      frames += 1;
+      if (frames > 300) return 0;
+      return raf(cb);
+    };
+    const si = window.setInterval.bind(window);
+    let intervals = 0;
+    window.setInterval = (fn, ms, ...args) => {
+      intervals += 1;
+      if (intervals > 80) return 0;
+      return si(fn, ms, ...args);
+    };
+  } catch (e) {}
+})();
+"""
+
 # Capture all visible text ranges, excluding formula descendants. Range rectangles
 # preserve Quill inline text positions without duplicating whole widget text.
 DOM_SCRIPT = r"""(root) => {
@@ -165,6 +189,13 @@ async def _final_screenshot(page: Page, target: Locator | None) -> bytes:
     The deadline above is for stability detection only; the final capture needs
     its own budget, otherwise a busy page fails here and the whole render dies.
     """
+    # Stop rAF/setInterval loops now: the page has already drawn its content,
+    # and a busy main thread is what makes the capture itself time out.
+    try:
+        await page.evaluate(ANIMATION_GUARD)
+        await asyncio.sleep(0.3)
+    except Exception:
+        pass
     last_error: Exception | None = None
     for _ in range(2):
         try:
