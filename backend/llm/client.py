@@ -12,7 +12,13 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
 from ..config import Settings
 
@@ -28,9 +34,11 @@ class _ChatResponse:
 
 
 class LLMError(RuntimeError):
-    """A sanitized model-platform error safe to persist or return to callers."""
+    """A sanitized model error safe to persist or return to callers."""
 
-    def __init__(self, code: str, message: str, status_code: int | None = None):
+    def __init__(
+        self, code: str, message: str, status_code: int | None = None
+    ):
         super().__init__(message)
         self.code = code
         self.status_code = status_code
@@ -66,12 +74,27 @@ class ReviewIssue(BaseModel):
     category: str = "其他"
     severity: str = "low"
     original_text: str = ""
-    problem: str = Field(default="", max_length=500)
-    reason: str = Field(default="", max_length=500)
-    suggestion: str = Field(default="", max_length=500)
+    problem: str = ""
+    reason: str = ""
+    suggestion: str = ""
     block_ids: list[str] = Field(default_factory=list)
     confidence: float = 0.5
     evidence: str | None = None
+
+    @field_validator("block_ids", mode="before")
+    @classmethod
+    def normalize_block_ids(cls, value: Any) -> list[str]:
+        """Accept numeric block references without rejecting other findings."""
+        if not isinstance(value, list):
+            value = [] if value is None else [value]
+        identifiers = []
+        for item in value:
+            identifier = str(item).strip()
+            if identifier.isdecimal():
+                identifier = "b" + identifier
+            if identifier:
+                identifiers.append(identifier)
+        return identifiers
 
     @field_validator("confidence", mode="before")
     @classmethod
@@ -133,13 +156,13 @@ def _platform_code(response: httpx.Response) -> str:
 def _response_format_unsupported(response: httpx.Response) -> bool:
     if response.status_code not in {400, 404, 422}:
         return False
-    # Inspect transiently to detect compatibility; never log or expose the body.
+    # Inspect transiently for compatibility; never log or expose the body.
     body = response.text.lower()
     return "response_format" in body or "json_object" in body
 
 
 class OpenAICompatibleClient:
-    """Chat Completions client with bounded concurrency and sanitized retries."""
+    """Chat client with bounded concurrency and sanitized retries."""
 
     def __init__(self, settings: Settings) -> None:
         self.base_url = settings.llm_base_url.rstrip("/")
@@ -147,7 +170,9 @@ class OpenAICompatibleClient:
         self.timeout_s = settings.llm_timeout_s
         self.aggressive_retry = settings.llm_aggressive_retry
         self.semaphore = asyncio.Semaphore(max(1, settings.llm_concurrency))
-        self.models = {str(item.get("name", "")): item for item in settings.llm_models}
+        self.models = {
+            str(item.get("name", "")): item for item in settings.llm_models
+        }
         self._without_response_format: set[str] = set()
 
     def model(self, name: str) -> dict[str, Any]:
@@ -259,7 +284,9 @@ class OpenAICompatibleClient:
                 await self._backoff(validation_attempt)
         raise LLMError("invalid_model_json", failure_message)
 
-    async def _chat(self, model: str, messages: list[dict[str, Any]]) -> _ChatResponse:
+    async def _chat(
+        self, model: str, messages: list[dict[str, Any]]
+    ) -> _ChatResponse:
         if not self.base_url or not self.api_key:
             raise LLMError("llm_not_configured", "模型服务未配置")
         endpoint = f"{self.base_url}/chat/completions"
@@ -293,15 +320,21 @@ class OpenAICompatibleClient:
                     response = await self._post(endpoint, request_payload)
             except httpx.TimeoutException:
                 if attempt == 2:
-                    self._log_diagnostic(model, None, saw_empty_content, retry_count)
+                    self._log_diagnostic(
+                        model, None, saw_empty_content, retry_count
+                    )
                     raise LLMError("llm_timeout", "模型请求超时") from None
                 retry_count += 1
                 await self._backoff(attempt)
                 continue
             except httpx.HTTPError:
                 if attempt == 2:
-                    self._log_diagnostic(model, None, saw_empty_content, retry_count)
-                    raise LLMError("llm_unavailable", "模型服务暂不可用") from None
+                    self._log_diagnostic(
+                        model, None, saw_empty_content, retry_count
+                    )
+                    raise LLMError(
+                        "llm_unavailable", "模型服务暂不可用"
+                    ) from None
                 retry_count += 1
                 await self._backoff(attempt)
                 continue
@@ -321,7 +354,10 @@ class OpenAICompatibleClient:
                     text = _content_text(content)
                 except (KeyError, IndexError, TypeError, ValueError):
                     self._log_diagnostic(
-                        model, response.status_code, saw_empty_content, retry_count
+                        model,
+                        response.status_code,
+                        saw_empty_content,
+                        retry_count,
                     )
                     raise LLMError(
                         "invalid_model_response", "模型返回格式无效"
@@ -330,7 +366,8 @@ class OpenAICompatibleClient:
                     saw_empty_content = True
                     if attempt < 2:
                         logger.warning(
-                            "LLM empty response retry model=%s status=%d attempt=%d",
+                            "LLM empty response retry model=%s "
+                            "status=%d attempt=%d",
                             model,
                             response.status_code,
                             attempt + 1,
@@ -339,10 +376,15 @@ class OpenAICompatibleClient:
                         await self._backoff(attempt)
                         continue
                     self._log_diagnostic(
-                        model, response.status_code, saw_empty_content, retry_count
+                        model,
+                        response.status_code,
+                        saw_empty_content,
+                        retry_count,
                     )
                     raise LLMError(
-                        "empty_model_response", "模型返回空内容", response.status_code
+                        "empty_model_response",
+                        "模型返回空内容",
+                        response.status_code,
                     )
                 self._log_diagnostic(
                     model, response.status_code, saw_empty_content, retry_count
@@ -381,8 +423,13 @@ class OpenAICompatibleClient:
             retry_count,
         )
 
-    async def _post(self, endpoint: str, payload: dict[str, Any]) -> httpx.Response:
-        async with self.semaphore, httpx.AsyncClient(timeout=self.timeout_s) as client:
+    async def _post(
+        self, endpoint: str, payload: dict[str, Any]
+    ) -> httpx.Response:
+        async with (
+            self.semaphore,
+            httpx.AsyncClient(timeout=self.timeout_s) as client,
+        ):
             headers = {"Authorization": f"Bearer {self.api_key}"}
             if self.aggressive_retry:
                 headers["x-aggressive-retry"] = "true"

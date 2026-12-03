@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,31 @@ from .storage import safe_filename
 
 router = APIRouter(prefix="/api")
 
-ISSUE_CATEGORIES = {"错别字", "标点", "知识性", "题答不一致", "格式", "其他"}
+ISSUE_CATEGORIES = {
+    "错别字",
+    "标点",
+    "语病",
+    "知识性",
+    "知识性错误",
+    "公式与符号",
+    "数字与单位",
+    "图文一致性",
+    "题答不一致",
+    "编号连续性",
+    "页码与页数",
+    "页面残留",
+    "内容缺失",
+    "格式",
+    "其他",
+    "标点与全半角",
+    "标点配对",
+    "选项完整性",
+    "全半角与空格",
+    "公式错误",
+}
+RENDER_DISTORTION_MESSAGE = (
+    "该页含公式对象，转换后可能有排版失真，请对照原课件核对"
+)
 ISSUE_CONTENT_FIELDS = {
     "category",
     "severity",
@@ -34,11 +59,14 @@ ISSUE_CONTENT_FIELDS = {
 ISSUE_FIELDS = ISSUE_CONTENT_FIELDS | {"confirm_state", "reviewer_note"}
 
 
-def _validated_issue_fields(data: dict[str, Any]) -> dict[str, Any]:
+def _validated_issue_fields(
+    data: dict[str, Any], existing_category: str | None = None
+) -> dict[str, Any]:
     if not data or set(data) - ISSUE_FIELDS:
         raise HTTPException(status_code=400, detail="问题字段无效")
     choices = {
-        "category": ISSUE_CATEGORIES,
+        "category": ISSUE_CATEGORIES
+        | ({existing_category} if existing_category else set()),
         "severity": {"high", "medium", "low"},
         "confirm_state": {"pending", "confirmed", "ignored"},
     }
@@ -101,8 +129,37 @@ def _issue_json(issue: Issue) -> dict[str, object]:
         "reviewer_note": issue.reviewer_note,
         "updated_at": _json_time(issue.updated_at),
         "source": issue.source,
+        "sources": issue.sources or [],
+        "confidence": (
+            issue.confidence if issue.confidence is not None else 0.5
+        ),
+        "evidence": issue.evidence,
         "edited_by_user": issue.edited_by_user,
     }
+
+
+def _page_warnings(page: Page) -> list[str]:
+    warnings: list[str] = []
+    for data, key in (
+        (page.source_text, "render_warnings"),
+        (page.review_raw, "warnings"),
+    ):
+        values = data.get(key, []) if isinstance(data, dict) else []
+        if isinstance(values, list):
+            warnings.extend(str(value) for value in values if value)
+    return list(dict.fromkeys(warnings))
+
+
+def _render_warning(warnings: list[str]) -> str:
+    risk = re.compile(
+        r"MathType|公式.*重叠|重叠.*公式|formula.*overlap|overlap.*formula",
+        re.IGNORECASE,
+    )
+    return (
+        RENDER_DISTORTION_MESSAGE
+        if any(risk.search(warning) for warning in warnings)
+        else ""
+    )
 
 
 def _courseware_json(courseware: Courseware) -> dict[str, object]:
@@ -229,6 +286,8 @@ async def models(request: Request) -> dict[str, object]:
         "max_upload_mb": settings.max_upload_mb,
         "default_ocr_model": settings.default_ocr_model,
         "default_review_model": settings.default_review_model,
+        "second_review_model": settings.second_review_model,
+        "second_review_enabled": settings.second_review_enabled,
     }
 
 
@@ -671,6 +730,8 @@ async def list_pages(courseware_id: str, request: Request) -> dict:
                     or 0,
                     "status": page.status,
                     "error": page.error,
+                    "warnings": _page_warnings(page),
+                    "render_warning": _render_warning(_page_warnings(page)),
                 }
             )
         return {"items": items, "total": len(items)}
@@ -678,13 +739,23 @@ async def list_pages(courseware_id: str, request: Request) -> dict:
 
 @router.get("/pages/{page_id}")
 async def get_page(page_id: str, request: Request) -> dict:
-    with _state(request).sessions() as session:
+    state = _state(request)
+    with state.sessions() as session:
         page = session.get(Page, page_id)
         if page is None:
             raise HTTPException(status_code=404, detail="页面不存在")
         issues = session.scalars(
             select(Issue).where(Issue.page_id == page_id).order_by(Issue.seq)
         ).all()
+        courseware = session.get(Courseware, page.courseware_id)
+        job = session.get(ReviewJob, courseware.job_id)
+        warnings = _page_warnings(page)
+        review_models = (page.review_raw or {}).get("review_models")
+        if not isinstance(review_models, dict):
+            review_models = {
+                "primary": job.review_model,
+                "secondary": state.settings.second_review_model,
+            }
         return {
             "id": page.id,
             "courseware_id": page.courseware_id,
@@ -700,6 +771,9 @@ async def get_page(page_id: str, request: Request) -> dict:
             "review_raw": page.review_raw,
             "status": page.status,
             "error": page.error,
+            "warnings": warnings,
+            "render_warning": _render_warning(warnings),
+            "review_models": review_models,
             "issues": [_issue_json(issue) for issue in issues],
         }
 
@@ -755,11 +829,12 @@ async def page_image(
 
 @router.patch("/issues/{issue_id}")
 async def update_issue(issue_id: str, request: Request) -> dict:
-    data = _validated_issue_fields(await _request_json(request))
+    payload = await _request_json(request)
     with _state(request).sessions() as session:
         issue = session.get(Issue, issue_id)
         if issue is None:
             raise HTTPException(status_code=404, detail="问题不存在")
+        data = _validated_issue_fields(payload, issue.category)
         page = session.get(Page, issue.page_id)
         if page is None or page.status != "done":
             raise HTTPException(status_code=409, detail="页面尚未完成审核")
@@ -803,6 +878,8 @@ async def create_issue(page_id: str, request: Request) -> dict:
             category=data.pop("category", "其他"),
             severity=data.pop("severity", "medium"),
             source="manual",
+            sources=["manual"],
+            confidence=0.5,
             edited_by_user=True,
             bbox=None,
             bbox_source="none",

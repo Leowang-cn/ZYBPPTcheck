@@ -51,6 +51,18 @@ npm run build
 
 主服务测试不依赖真实 LLM、Redis 或渲染服务。渲染服务有独立测试和真实课件验收方式，见 [`render_service/README.md`](render_service/README.md)。
 
+阶段 6 使用“宁可多报、不能漏报”的审核策略。每页默认由主模型看图审核、第二模型审核 OCR 与源文件原文；第二模型支持视觉时也传图片。配置 `SECOND_REVIEW_ENABLED=true`、`SECOND_REVIEW_MODEL=qwen3.7-max`，并在 `LLM_MODELS` 中配置该模型。两路问题取并集，合并相同原文且描述相似的问题，保留来源和各路原始结果；可信度只用于排序。单路失败时保留成功结果并标记页面待重试。未配置真实服务的 FakeLLM 开发流程使用两路假模型。
+
+确定性检查默认全部启用：显示页码、编号、标点、选项、占位符、同页空格一致性。通过 `REVIEW_ENABLED_RULES` 的逗号清单单独开关规则，名字见 `.env.example`。正常作答横线、教学留白、装饰和制作备注仍有白名单；MathType 或公式重叠警告仅显示核对提示。SQLite 启动时幂等补充 `issue.sources`、`confidence`、`evidence`，历史问题保留。
+
+已配置真实模型与渲染服务后，可运行定稿和植错课件验收（会产生真实模型调用费用）：
+
+```sh
+.venv/bin/python scripts/acceptance_stage6.py --output-dir test-output/stage6
+```
+
+输出含对比报告、类别与来源分布、每页结果、原始模型响应、调用与耗时统计。未命中植错的问题需人工复核，不能直接全部算作误报。测试产物及示例课件不入 Git。
+
 ## 部署
 
 部署后台从 `git@github.com:Leowang-cn/ZYBPPTcheck.git` 拉取，使用 Python 3.12 和 Node 24。平台不会自动构建前端，需在环境准备命令中显式运行 `npm ci --no-audit --no-fund` 和 `npm run build`；完整命令、环境变量、健康检查、持久化和验收步骤见 [`docs/部署要求.md`](docs/部署要求.md)。启动命令的端口参数使用平台占位符 `--port {PORT}`，不要使用 `$PORT`。

@@ -35,7 +35,9 @@ def _bool(value: str) -> bool:
 
 
 def _csv(value: str) -> tuple[str, ...]:
-    return tuple(part.strip().lower() for part in value.split(",") if part.strip())
+    return tuple(
+        part.strip().lower() for part in value.split(",") if part.strip()
+    )
 
 
 @dataclass(frozen=True)
@@ -70,7 +72,11 @@ class Settings:
     second_review_model: str = "qwen3.7-max"
     second_review_enabled: bool = True
     review_enabled_rules: tuple[str, ...] = (
-        "page_numbers", "numbering", "punctuation", "options", "placeholders",
+        "page_numbers",
+        "numbering",
+        "punctuation",
+        "options",
+        "placeholders",
         "spacing",
     )
 
@@ -92,9 +98,13 @@ class Settings:
             "cos" if app_env == "production" else "local",
         ).lower()
         if provider not in {"local", "cos"}:
-            raise ConfigurationError("STORAGE_PROVIDER must be 'cos' or 'local'")
+            raise ConfigurationError(
+                "STORAGE_PROVIDER must be 'cos' or 'local'"
+            )
         if app_env == "production" and provider != "cos":
-            raise ConfigurationError("STORAGE_PROVIDER must be 'cos' in production")
+            raise ConfigurationError(
+                "STORAGE_PROVIDER must be 'cos' in production"
+            )
         cos_prefix = get("COS_PREFIX", "kejian-review/")
         normalized_prefix = cos_prefix.strip("/")
         invalid_prefix_segment = normalized_prefix and any(
@@ -102,7 +112,8 @@ class Settings:
         )
         if "\\" in cos_prefix or invalid_prefix_segment:
             raise ConfigurationError(
-                "COS_PREFIX cannot contain empty, '.' or '..' segments or backslashes"
+                "COS_PREFIX cannot contain empty, '.' or '..' segments "
+                "or backslashes"
             )
         required = {
             "COS_REGION": get("COS_REGION"),
@@ -116,7 +127,9 @@ class Settings:
         }
         missing: list[str] = []
         if app_env == "production":
-            missing.extend(name for name, value in required.items() if not value)
+            missing.extend(
+                name for name, value in required.items() if not value
+            )
         elif provider == "cos":
             missing.extend(
                 name
@@ -158,7 +171,9 @@ class Settings:
             render_service_url=get("RENDER_SERVICE_URL").rstrip("/"),
             render_token=get("RENDER_TOKEN"),
             render_timeout_s=float(get("RENDER_TIMEOUT_S", "600")),
-            allowed_hosts=_csv(get("COURSEWARE_ALLOWED_HOSTS", "kejian.yukework.com")),
+            allowed_hosts=_csv(
+                get("COURSEWARE_ALLOWED_HOSTS", "kejian.yukework.com")
+            ),
             cookie_ttl_s=int(get("COOKIE_TTL_S", "7200")),
             llm_base_url=get("LLM_BASE_URL").rstrip("/"),
             llm_api_key=get("LLM_API_KEY"),
@@ -172,8 +187,10 @@ class Settings:
             export_csv_verbose=_bool(get("EXPORT_CSV_VERBOSE", "false")),
             second_review_model=get("SECOND_REVIEW_MODEL", "qwen3.7-max"),
             second_review_enabled=_bool(get("SECOND_REVIEW_ENABLED", "true")),
-            review_enabled_rules=_csv(get(
-                "REVIEW_ENABLED_RULES",
-                "page_numbers,numbering,punctuation,options,placeholders,spacing",
-            )),
+            review_enabled_rules=_csv(
+                get(
+                    "REVIEW_ENABLED_RULES",
+                    "page_numbers,numbering,punctuation,options,placeholders,spacing",
+                )
+            ),
         )

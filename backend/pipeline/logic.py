@@ -12,7 +12,11 @@ from typing import Any
 def bbox_to_pixels(
     bbox: Any, bbox_format: str, width: int, height: int
 ) -> list[int] | None:
-    if bbox_format == "none" or not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+    if (
+        bbox_format == "none"
+        or not isinstance(bbox, (list, tuple))
+        or len(bbox) != 4
+    ):
         return None
     try:
         values = [float(value) for value in bbox]
@@ -47,7 +51,9 @@ def source_blocks_for_model(
         return []
     result = []
     for block in blocks:
-        if not isinstance(block, dict) or not isinstance(block.get("text"), str):
+        if not isinstance(block, dict) or not isinstance(
+            block.get("text"), str
+        ):
             continue
         bbox = bbox_to_pixels(block.get("bbox"), "pixel", width, height)
         if bbox is None:
@@ -58,16 +64,24 @@ def source_blocks_for_model(
 
 def normalize_text(value: str) -> str:
     normalized = unicodedata.normalize("NFKC", value).casefold()
-    return "".join(character for character in normalized if character.isalnum())
+    return "".join(
+        character for character in normalized if character.isalnum()
+    )
 
 
 def _is_text_match(query: str, candidate: str) -> bool:
-    query_norm, candidate_norm = normalize_text(query), normalize_text(candidate)
+    query_norm, candidate_norm = (
+        normalize_text(query),
+        normalize_text(candidate),
+    )
     if not query_norm or not candidate_norm:
         return False
     if query_norm in candidate_norm or candidate_norm in query_norm:
         return True
-    return difflib.SequenceMatcher(None, query_norm, candidate_norm).ratio() >= 0.8
+    return (
+        difflib.SequenceMatcher(None, query_norm, candidate_norm).ratio()
+        >= 0.8
+    )
 
 
 def locate_issue(
@@ -90,7 +104,10 @@ def locate_issue(
         return [block["bbox"] for block in id_matches], "ocr"
 
     original_text = str(issue.get("original_text", ""))
-    for blocks, source in ((ocr_blocks, "ocr"), (source_blocks, "source_text")):
+    for blocks, source in (
+        (ocr_blocks, "ocr"),
+        (source_blocks, "source_text"),
+    ):
         matches = [
             block
             for block in blocks
@@ -107,7 +124,8 @@ def _valid_box(value: Any) -> bool:
         isinstance(value, (list, tuple))
         and len(value) == 4
         and all(
-            isinstance(item, (int, float)) and math.isfinite(item) for item in value
+            isinstance(item, (int, float)) and math.isfinite(item)
+            for item in value
         )
     )
 
@@ -117,14 +135,15 @@ _OCR_MISTAKE_TERMS = (
     "识别误差",
     "识别错误",
     "转写错误",
-    "ocr识别",
     "ocr误差",
     "ocr错误",
-    "ocr转写",
+    "ocr转写错误",
 )
 _DROP_RULES = (
     "production_note",
     "ocr_mistake",
+    "teaching_blank",
+    "decoration",
     "empty_problem",
     "duplicate",
     "invalid_issue",
@@ -166,12 +185,21 @@ def _is_production_note(
     prompt_text: str,
     source_text: dict[str, Any] | None,
 ) -> bool:
-    if any(term in prompt_text for term in ("制作备注", "备注残留", "备注")):
+    mentions_notes = any(
+        term in prompt_text for term in ("制作备注", "备注残留", "备注")
+    )
+    excludes_notes = re.search(
+        r"(?:制作备注|备注残留|备注).{0,8}(?:不报|不报告|无需|忽略)"
+        r"|(?:不报|不报告|不要报告|忽略).{0,8}(?:制作备注|备注残留|备注)",
+        prompt_text,
+    )
+    if mentions_notes and not excludes_notes:
         return False
     original = _compact(str(issue.get("original_text") or ""))
     _, note_texts = _source_texts(source_text)
     if original and any(
-        _compact(note) and (_compact(note) in original or original in _compact(note))
+        _compact(note)
+        and (_compact(note) in original or original in _compact(note))
         for note in note_texts
     ):
         return True
@@ -185,9 +213,18 @@ def _is_production_note(
 
 def _is_ocr_mistake(issue: dict[str, Any]) -> bool:
     evidence = _compact(
-        str(issue.get("problem") or "") + str(issue.get("reason") or "")
+        str(issue.get("problem") or "") + "。" + str(issue.get("reason") or "")
     ).casefold()
-    return any(term in evidence for term in _OCR_MISTAKE_TERMS)
+    for term in _OCR_MISTAKE_TERMS:
+        for match in re.finditer(re.escape(term), evidence):
+            prefix = re.split(r"[，。；;]", evidence[: match.start()])[-1]
+            if not re.search(
+                r"(?:不是|并非|不属于|排除|没有|并无|不存在|非|无)"
+                r".{0,12}$",
+                prefix,
+            ):
+                return True
+    return False
 
 
 def filter_and_dedupe_issues(
@@ -212,13 +249,22 @@ def filter_and_dedupe_issues(
             "original_text": original,
             "suggestion": suggestion,
         }
+        # A source may mention OCR while an independent source confirms the
+        # defect. Keep the combined finding available for human review.
+        variants = [normalized, *normalized.get("variants", [])]
         if not problem:
             dropped["empty_problem"] += 1
             continue
         if _is_production_note(normalized, prompt_text, source_text):
             dropped["production_note"] += 1
             continue
-        if _is_ocr_mistake(normalized):
+        if re.fullmatch(r"[\s_＿—─━（）()\-]+", original):
+            dropped["teaching_blank"] += 1
+            continue
+        if re.fullmatch(r"(?:100\s*)?作业帮", original):
+            dropped["decoration"] += 1
+            continue
+        if all(_is_ocr_mistake(item) for item in variants):
             dropped["ocr_mistake"] += 1
             continue
         key = (original, problem)
@@ -254,8 +300,64 @@ def ocr_text_summary(result: dict[str, Any] | None, limit: int = 800) -> str:
     if not isinstance(blocks, list):
         return ""
     return "\n".join(
-        str(block.get("text", "")) for block in blocks if isinstance(block, dict)
+        str(block.get("text", ""))
+        for block in blocks
+        if isinstance(block, dict)
     )[:limit]
+
+
+def _outline_lines(
+    ocr_result: dict[str, Any] | None,
+    source_text: dict[str, Any] | None,
+) -> tuple[str, list[str]]:
+    source = source_text if isinstance(source_text, dict) else {}
+    ocr = ocr_result if isinstance(ocr_result, dict) else {}
+    blocks = source.get("blocks") or ocr.get("blocks") or []
+    visible = [
+        block
+        for block in blocks
+        if isinstance(block, dict)
+        and block.get("role") not in {"note", "decoration", "logo", "brand"}
+        and block.get("type") not in {"note", "decoration", "logo"}
+        and str(block.get("text") or "").strip()
+    ]
+    title_blocks = [
+        block
+        for block in visible
+        if block.get("role") == "title" or block.get("type") == "title"
+    ]
+    title = str((title_blocks or visible or [{}])[0].get("text") or "")
+    title = next(
+        (line.strip() for line in title.splitlines() if line.strip()), ""
+    )
+    numbered = []
+    for block in visible:
+        for line in str(block.get("text") or "").splitlines():
+            if re.match(
+                r"\s*(?:性质|例题?|练习)\s*[0-9０-９一二三四五六七八九十]"
+                r"|\s*[①②③④⑤⑥⑦⑧⑨⑩]"
+                r"|\s*[（(]?\d+[）).、]",
+                line,
+            ):
+                numbered.append(line.strip()[:120])
+    return title[:120], list(dict.fromkeys(numbered))
+
+
+def page_title(
+    ocr_result: dict[str, Any] | None,
+    source_text: dict[str, Any] | None = None,
+) -> str:
+    return _outline_lines(ocr_result, source_text)[0]
+
+
+def page_outline(
+    ocr_result: dict[str, Any] | None,
+    source_text: dict[str, Any] | None = None,
+) -> str:
+    title, numbered = _outline_lines(ocr_result, source_text)
+    return "\n".join(
+        dict.fromkeys([f"标题：{title or '（未提取到标题）'}", *numbered])
+    )
 
 
 OCR_PROMPT = (
@@ -276,26 +378,34 @@ OCR_PROMPT = (
 REVIEW_SYSTEM_PROMPT = "\n".join(
     (
         "你是资深学科教研员，负责审核教学课件。",
+        "只报告当前页上的文字；邻页摘要和全课件标题仅用于参照，"
+        "不得把邻页的问题写到当前页。",
         "OCR 结果可能有识别误差；“原文”是课件源文件中提取的内容，"
         "比 OCR 更可靠；两者冲突时以原文为准。",
-        "不要把疑似 OCR 识别误差报告为课件错误；如果图片可见，以图片为最终依据。",
+        "不要把疑似 OCR 识别误差报告为课件错误；"
+        "如果图片可见，以图片为最终依据。",
         "公式和符号的 OCR 转写不可靠，不得仅凭 OCR 的公式或符号判错。",
         "有图片时，被指错的字词必须在图片里可见；"
-        "纯文本审核时，必须引用原文或 OCR 中的具体文字，不能因未提供图片而省略问题。",
+        "纯文本审核时，必须引用原文或 OCR 中的具体文字，"
+        "不能因未提供图片而省略问题。",
         "有图片时先确认 original_text 原样可见；"
         "若差异只来自 OCR 或源文本抽取，直接忽略。",
         "报告“内容缺失”前必须确认图片对应区域确实没有内容，"
         "不能仅凭 OCR 或 source_text 没提取到文字作判断。",
         "忽略品牌 Logo、模板装饰文字；页码只检查连续性、重号和页数一致性。",
-        "忽略面向制作人员的备注或说明，例如“ppt 在此处分两个视频……”或“备注：……”。",
-        "除非审核要求明确出现“制作备注”或“备注残留”，否则一律不报告制作备注。",
+        "忽略面向制作人员的备注或说明，"
+        "例如“ppt 在此处分两个视频……”或“备注：……”。",
+        "除非审核要求明确要求检查制作备注或备注残留，否则不报告制作备注；"
+        "“制作备注默认不报”等否定要求不算要求检查。",
         "若明确要求检查，才可将制作备注残留单独报告为“其他”、severity=low。",
         "题目中用于作答的空白横线、未填写选项和故意留空的答案是正常内容，"
         "不得报告为内容缺失。",
         "竖排文字必须按图片里的实际阅读顺序判断；OCR 或源文本的字符顺序、"
         "换行、断行、空格差异不能单独作为错误。",
-        "源文本缺少公式或 MathType 内容时，若图片中公式可见，不得报告内容缺失。",
-        "结合图文上下文判断重合点标注（如 a(b)）的含义，不得只因这种格式判错。",
+        "源文本缺少公式或 MathType 内容时，"
+        "若图片中公式可见，不得报告内容缺失。",
+        "结合图文上下文判断重合点标注（如 a(b)）的含义，"
+        "不得只因这种格式判错。",
         "宁可多报，不能漏报。只要能指出具体的原样文字并说明理由就报告；"
         "不允许因为把握不大而省略，不要通过自检删掉候选问题。",
         "全面覆盖：错别字、标点与全半角、语病、知识性错误、公式与符号、"
@@ -326,6 +436,7 @@ def review_user_prompt(
     next_summary: str,
     prompt_text: str,
     source_notes: str = "",
+    page_titles: str = "",
 ) -> str:
     numbered = "\n".join(
         f"[{block.get('id', '')}] {block.get('text', '')}"
@@ -339,8 +450,9 @@ def review_user_prompt(
     notes = f"\n源文件备注：\n{source_notes}" if source_notes else ""
     return (
         f"课件：{courseware_name}\n页码：{page_index}/{page_count}\n"
-        f"前一页 OCR 摘要：\n{previous_summary or '（无）'}\n"
-        f"后一页 OCR 摘要：\n{next_summary or '（无）'}\n\n"
+        f"全课件页标题清单：\n{page_titles or '（无）'}\n\n"
+        f"前 2 页标题与编号摘要：\n{previous_summary or '（无）'}\n"
+        f"后 2 页标题与编号摘要：\n{next_summary or '（无）'}\n\n"
         f"OCR 结果：\n{numbered or '（无）'}\n\n"
         "原文（课件源文件提取，比 OCR 更可靠；公式以 LaTeX 给出）：\n"
         f"{source_lines}{notes}\n\n审核要求：\n{prompt_text.strip()}"

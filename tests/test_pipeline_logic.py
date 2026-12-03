@@ -7,7 +7,7 @@ from backend.pipeline.logic import (
 )
 
 
-def test_review_prompt_requires_visual_confirmation_for_words_and_symbols() -> None:
+def test_review_prompt_requires_visual_confirmation() -> None:
     assert "公式和符号的 OCR 转写不可靠" in REVIEW_SYSTEM_PROMPT
     assert "被指错的字词必须在图片里可见" in REVIEW_SYSTEM_PROMPT
     assert "不允许因为把握不大而省略" in REVIEW_SYSTEM_PROMPT
@@ -119,13 +119,17 @@ def test_issue_filtering_and_deduplication() -> None:
     assert dropped == {
         "production_note": 2,
         "ocr_mistake": 1,
+        "teaching_blank": 0,
+        "decoration": 0,
         "empty_problem": 1,
         "duplicate": 1,
         "invalid_issue": 1,
     }
 
 
-def test_production_notes_are_kept_when_prompt_explicitly_requests_them() -> None:
+def test_production_notes_are_kept_when_prompt_explicitly_requests_them() -> (
+    None
+):
     note = "ppt 在此处分两个视频，主讲录制注意过渡"
     issues = [
         {
@@ -179,11 +183,87 @@ def test_ocr_block_ids_are_stable_and_invalid_boxes_removed() -> None:
 def test_confidence_is_optional_and_never_filters_candidates() -> None:
     from backend.llm.client import ReviewIssue
 
-    for value, expected in [(None, 0.5), ("unknown", 0.5), (0.0, 0.0),
-                            (2, 1.0), (float("nan"), 0.5)]:
-        issue = ReviewIssue(original_text="具体文字", problem="待人工核对",
-                            confidence=value).model_dump()
+    for value, expected in [
+        (None, 0.5),
+        ("unknown", 0.5),
+        (0.0, 0.0),
+        (2, 1.0),
+        (float("nan"), 0.5),
+    ]:
+        issue = ReviewIssue(
+            original_text="具体文字", problem="待人工核对", confidence=value
+        ).model_dump()
         assert issue["confidence"] == expected
         kept, _ = filter_and_dedupe_issues([issue])
         assert len(kept) == 1
     assert ReviewIssue().confidence == 0.5
+
+
+def test_context_outlines_include_titles_and_numbering_but_not_body():
+    from backend.pipeline.logic import (
+        page_outline,
+        page_title,
+        review_user_prompt,
+    )
+
+    source = {
+        "blocks": [
+            {"text": "不等式的性质", "role": "title"},
+            {"text": "很长的正文段落不应出现在邻页摘要中。"},
+            {"text": "性质2\n这是性质的详细解释。"},
+            {"text": "制作备注", "role": "note"},
+        ]
+    }
+    outline = page_outline(None, source)
+    assert page_title(None, source) == "不等式的性质"
+    assert "性质2" in outline
+    assert "详细解释" not in outline
+    assert "正文段落" not in outline
+    assert "制作备注" not in outline
+    prompt = review_user_prompt(
+        "课件",
+        3,
+        5,
+        {"blocks": []},
+        [],
+        "第1页\n第2页",
+        "第4页\n第5页",
+        "全面审核",
+        page_titles="第1页：导入\n第5页：总结",
+    )
+    assert "前 2 页标题与编号摘要" in prompt
+    assert "后 2 页标题与编号摘要" in prompt
+    assert "第5页：总结" in prompt
+
+
+def test_mentioning_or_negating_ocr_does_not_hide_a_real_defect():
+    issue = {
+        "original_text": "不等试",
+        "problem": "不是OCR识别误差，原文中不等试是错别字",
+        "suggestion": "不等式",
+    }
+    kept, drops = filter_and_dedupe_issues([issue])
+    assert kept == [issue]
+    assert drops["ocr_mistake"] == 0
+
+
+def test_default_notes_exemption_survives_explicit_negative_instruction():
+    note = "ppt 在此处分两个视频，主讲录制注意过渡"
+    issues = [
+        {"category": "其他", "original_text": note, "problem": "制作备注残留"}
+    ]
+    for prompt in ("全面审核；制作备注默认不报。", "忽略制作备注。"):
+        kept, dropped = filter_and_dedupe_issues(
+            issues, prompt_text=prompt, source_text={"notes": note}
+        )
+        assert not kept
+        assert dropped["production_note"] == 1
+
+
+def test_only_explicit_whitelist_exempts_answer_blanks_and_branding():
+    issues = [
+        {"original_text": text, "problem": "疑似内容缺失"}
+        for text in ("______", "（  ）", "100 作业帮", "标题：TODO")
+    ]
+    kept, _ = filter_and_dedupe_issues(issues)
+    assert [item["original_text"] for item in kept] == ["标题：TODO"]

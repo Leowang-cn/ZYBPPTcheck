@@ -55,6 +55,8 @@ def test_builtin_prompt_crud_health_and_safe_model_config(tmp_path) -> None:
             "max_upload_mb": 200,
             "default_ocr_model": "fake-ocr",
             "default_review_model": "fake-review",
+            "second_review_model": "qwen3.7-max",
+            "second_review_enabled": True,
             "models": [
                 {"name": "test-model", "role": "review"},
             ],

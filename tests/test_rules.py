@@ -26,8 +26,14 @@ def only(name: str) -> dict[str, bool]:
 
 
 def test_displayed_page_numbers_find_duplicates_and_jumps() -> None:
-    pages = [page(1, "1 / 4"), page(2, "2 / 4"),
-             page(3, "2 / 4"), page(4, "5 / 4")]
+    pages = [
+        page(1, "1 / 4"),
+        page(2, "2 / 4"),
+        page(3, "2 / 4"),
+        page(4, "5 / 4"),
+    ]
+    for item in pages:
+        item["source_text"]["blocks"][0]["role"] = "page_number"
     issues = run_rules(pages, only("page_numbers"))
     assert [issue["page_index"] for issue in issues] == [3, 4]
     assert "已在第 2 页出现" in issues[0]["evidence"]
@@ -48,6 +54,21 @@ def test_plain_numbers_in_body_are_not_page_numbers() -> None:
     assert not run_rules([page(1, "3"), page(2, "5")], only("page_numbers"))
 
 
+def test_body_fractions_are_not_displayed_page_numbers() -> None:
+    assert not run_rules(
+        [page(1, "分数运算", "1/2", "3 / 5")], only("page_numbers")
+    )
+
+
+def test_fraction_style_page_numbers_in_footer_remain_checked() -> None:
+    first, second = page(1, "1/2"), page(2, "1/2")
+    for item in (first, second):
+        item["source_text"]["blocks"][0]["bbox"] = [900, 550, 980, 580]
+    issues = run_rules([first, second], only("page_numbers"))
+    assert len(issues) == 1
+    assert "已在第 1 页出现" in issues[0]["evidence"]
+
+
 @pytest.mark.parametrize(
     ("texts", "kind"),
     [
@@ -58,7 +79,8 @@ def test_plain_numbers_in_body_are_not_page_numbers() -> None:
     ],
 )
 def test_numbering_reports_specific_sequence_problems(
-    texts: list[str], kind: str,
+    texts: list[str],
+    kind: str,
 ) -> None:
     issues = run_rules([page(1, *texts)], only("numbering"))
     assert len(issues) == 1
@@ -66,8 +88,7 @@ def test_numbering_reports_specific_sequence_problems(
 
 
 def test_label_sequences_cross_pages_but_circled_steps_restart() -> None:
-    pages = [page(1, "性质1", "① 一\n② 二"),
-             page(2, "性质3", "① 一\n② 二")]
+    pages = [page(1, "性质1", "① 一\n② 二"), page(2, "性质3", "① 一\n② 二")]
     issues = run_rules(pages, only("numbering"))
     assert len(issues) == 1
     assert issues[0]["page_index"] == 2
@@ -82,9 +103,7 @@ def test_normal_numbered_reference_is_not_a_new_numbered_item() -> None:
 
 
 def test_circled_answer_combinations_are_not_sequential_items() -> None:
-    assert not run_rules(
-        [page(1, "A.①② B.①③ C.②③ D.①②③")], only("numbering")
-    )
+    assert not run_rules([page(1, "A.①② B.①③ C.②③ D.①②③")], only("numbering"))
 
 
 def test_pairing_across_blocks_and_math_intervals() -> None:
@@ -128,8 +147,12 @@ def test_explicit_option_count_and_multiple_complete_questions() -> None:
 
 def test_placeholders_preserve_answer_blanks_and_decorations() -> None:
     candidate = page(
-        1, "TODO: 补充结论", "标题：______", "待补充？？？", "________",
-        "答案：________", "请填写标题：________", "填空：面积为______",
+        1,
+        "TODO: 补充结论",
+        "标题：______",
+        "待补充？？？",
+        "________",
+        "答案：________",
         "备注：TODO 修改封面",
     )
     candidate["source_text"]["blocks"].append(
@@ -137,8 +160,21 @@ def test_placeholders_preserve_answer_blanks_and_decorations() -> None:
     )
     issues = run_rules([candidate], only("placeholders"))
     assert [issue["original_text"] for issue in issues] == [
-        "TODO: 补充结论", "标题：______", "待补充？？？",
+        "TODO: 补充结论",
+        "标题：______",
+        "待补充？？？",
     ]
+
+
+def test_answer_blank_whitelist_uses_other_blocks_on_page() -> None:
+    issues = run_rules(
+        [
+            page(1, "请给下面文章填写标题", "标题：______"),
+            page(2, "填空：", "作者：______", "日期：______", "TODO 补充插图"),
+        ],
+        only("placeholders"),
+    )
+    assert [issue["original_text"] for issue in issues] == ["TODO 补充插图"]
 
 
 def test_spacing_requires_conflicting_styles_on_same_page() -> None:
@@ -146,9 +182,7 @@ def test_spacing_requires_conflicting_styles_on_same_page() -> None:
         [page(1, "长度3cm", "宽度5cm"), page(2, "长度 3 cm")],
         only("spacing"),
     )
-    issues = run_rules(
-        [page(1, "长度3cm", "宽度 5 cm")], only("spacing")
-    )
+    issues = run_rules([page(1, "长度3cm", "宽度 5 cm")], only("spacing"))
     assert {issue["problem"] for issue in issues} == {
         "同一页中文与数字之间的空格不一致",
         "同一页数字与单位之间的空格不一致",
@@ -157,11 +191,52 @@ def test_spacing_requires_conflicting_styles_on_same_page() -> None:
 
 def test_source_punctuation_overrides_ocr_transcription() -> None:
     candidate = page(1, "已知：三个点。", "长度3cm")
-    candidate["ocr_result"] = {"blocks": [
-        {"text": "已知:三个点", "bbox": [1, 1, 40, 40]},
-        {"text": "长度 3 cm", "bbox": [1, 40, 40, 80]},
-    ]}
+    candidate["ocr_result"] = {
+        "blocks": [
+            {"text": "已知:三个点", "bbox": [22, 21, 798, 54]},
+            {"text": "长度 3 cm", "bbox": [22, 61, 798, 94]},
+        ]
+    }
     assert not run_rules([candidate])
+
+
+def test_image_text_is_checked_alongside_source_text() -> None:
+    candidate = page(1, "课程标题")
+    candidate["ocr_result"] = {
+        "blocks": [
+            {"id": "b1", "text": "课程标题", "bbox": [22, 21, 798, 54]},
+            {"id": "b2", "text": "TODO 替换图片", "bbox": [10, 200, 300, 240]},
+        ]
+    }
+    issues = run_rules([candidate], only("placeholders"))
+    assert len(issues) == 1
+    assert issues[0]["original_text"] == "TODO 替换图片"
+    assert issues[0]["bbox"] == [10, 200, 300, 240]
+    assert issues[0]["block_ids"] == ["b2"]
+
+
+def test_ocr_cannot_reintroduce_source_decoration() -> None:
+    candidate = page(1, "TODO")
+    candidate["source_text"]["blocks"][0]["role"] = "decoration"
+    candidate["ocr_result"] = {
+        "blocks": [
+            {"text": "TODO", "bbox": [22, 21, 798, 54]},
+        ]
+    }
+    assert not run_rules([candidate], only("placeholders"))
+
+
+def test_missing_ocr_boxes_preserve_new_content() -> None:
+    candidate = page(1, "已知：三个点。")
+    candidate["ocr_result"] = {
+        "blocks": [
+            {"text": "已知:三个点"},
+            {"text": "TODO 更新图示"},
+        ]
+    }
+    issues = run_rules([candidate])
+    assert [issue["original_text"] for issue in issues] == ["TODO 更新图示"]
+    assert "整页" in issues[0]["location_note"]
 
 
 def test_ocr_fallback_and_page_location_when_bbox_missing() -> None:
@@ -192,3 +267,17 @@ def test_finding_has_actual_quoted_text_and_pixel_box() -> None:
     assert issue["original_text"] == text
     assert issue["bbox"] == [20, 20, 800, 55]
     assert issue["location_note"] == ""
+
+
+def test_full_nature_titles_are_numbered_but_solution_references_are_not():
+    pages = [
+        page(1, "不等式的基本性质1"),
+        page(2, "不等式的基本性质1", "正确。依据：性质1，两边同加2。"),
+    ]
+    issues = run_rules(pages, only("numbering"))
+    assert len(issues) == 1
+    assert issues[0]["original_text"] == "不等式的基本性质1"
+
+
+def test_known_decorative_logo_is_not_used_for_spacing_comparison():
+    assert not run_rules([page(1, "1班", "100 作业帮")], only("spacing"))

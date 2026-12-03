@@ -1,5 +1,5 @@
 <script setup>
-import { onUnmounted, ref, watch } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import {
   api,
@@ -8,11 +8,21 @@ import {
   reportError,
   severityLabels,
 } from "../api";
+import { confidenceValue, sourceBadges } from "../review";
 const props = defineProps({
   issue: { type: Object, required: true },
   active: Boolean,
   highlighted: Boolean,
+  primaryModel: { type: String, default: "" },
+  secondaryModel: { type: String, default: "" },
+  renderWarning: { type: String, default: "" },
 });
+const badges = computed(() =>
+  sourceBadges(props.issue, props.primaryModel, props.secondaryModel),
+);
+const editableCategories = computed(() =>
+  [...new Set([...categories, props.issue.category])],
+);
 const emit = defineEmits(["select", "hover", "saved", "editing"]);
 const editing = ref(false),
   saving = ref(false),
@@ -97,13 +107,25 @@ defineExpose({ confirm, isEditing: () => editing.value });
       >
     </div>
     <div class="issue-tags">
+      <span
+        v-for="badge in badges"
+        :key="badge.kind"
+        class="source-tag"
+        :class="badge.kind"
+        :title="badge.title"
+        >{{ badge.label }}</span
+      ><span class="confidence-tag" title="模型自评，仅供参考；不用于过滤"
+        >可信度 {{ confidenceValue(issue).toFixed(1) }}</span
+      >
       <span v-if="issue.confirm_state !== 'pending'" class="resolution-tag"
         >{{ issue.confirm_state === "confirmed" ? "✓" : "−" }}
         {{ confirmLabels[issue.confirm_state] }}</span
       ><span v-if="issue.edited_by_user" class="modified-tag">已修改</span
-      ><span v-if="issue.source === 'manual'" class="manual-tag">手动添加</span
       ><span v-if="!issue.bbox?.length" class="whole-page-tag">整页问题</span>
     </div>
+    <p v-if="renderWarning" class="issue-render-warning" role="note">
+      {{ renderWarning }}
+    </p>
     <el-form
       v-if="editing"
       label-position="top"
@@ -115,7 +137,7 @@ defineExpose({ confirm, isEditing: () => editing.value });
         <el-form-item label="类别"
           ><el-select v-model="draft.category"
             ><el-option
-              v-for="category in categories"
+              v-for="category in editableCategories"
               :key="category"
               :label="category"
               :value="category" /></el-select></el-form-item
@@ -167,6 +189,9 @@ defineExpose({ confirm, isEditing: () => editing.value });
           </dd></template
         >
       </dl>
+      <p v-if="issue.evidence" class="issue-evidence">
+        <span>依据</span> {{ issue.evidence }}
+      </p>
     </div>
     <div class="review-note" @click.stop>
       <el-input

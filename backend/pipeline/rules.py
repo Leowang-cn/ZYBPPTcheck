@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
+from difflib import SequenceMatcher
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -25,7 +27,8 @@ RULE_NAMES = (
 _CHINESE = r"\u4e00-\u9fff"
 _NUMBER = r"[0-9０-９]+|[一二三四五六七八九十百]+"
 _LABEL = re.compile(
-    rf"(?:^|[\n。；;：:])\s*(性质|例题|例|练习)\s*({_NUMBER})"
+    rf"(?:^|\n)\s*(?:不等式的基本|不等式的|不等式|基本)?"
+    rf"(性质|例题|例|练习)\s*({_NUMBER})"
 )
 _CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 _OPTION = re.compile(r"(?<![A-Za-z0-9])([A-F])[．.、:：)）]")
@@ -81,10 +84,67 @@ def _visible_block(raw: dict[str, Any]) -> bool:
     text = str(raw.get("text", "")).strip()
     if not text or re.fullmatch(r"[-—─━_=\s]+", text):
         return False
+    if re.fullmatch(r"(?:100\s*)?作业帮", text):
+        return False
     return not bool(
         re.match(r"(?:制作备注|备注)\s*[:：]", text)
         or re.search(r"ppt\s*在此处.*视频", text, re.IGNORECASE)
     )
+
+
+def _covered_by_source(
+    ocr: dict[str, Any],
+    source_blocks: list[dict[str, Any]],
+) -> bool:
+    """Do not recheck an OCR transcription of authoritative source content."""
+    ocr_box = _pixel_box(ocr.get("bbox"))
+    for source in source_blocks:
+        if (
+            not isinstance(source.get("text"), str)
+            or not source["text"].strip()
+        ):
+            continue
+        source_box = _pixel_box(source.get("bbox"))
+        if ocr_box and source_box:
+            overlap = max(
+                0,
+                min(ocr_box[2], source_box[2])
+                - max(ocr_box[0], source_box[0]),
+            ) * max(
+                0,
+                min(ocr_box[3], source_box[3])
+                - max(ocr_box[1], source_box[1]),
+            )
+            ocr_area = (ocr_box[2] - ocr_box[0]) * (ocr_box[3] - ocr_box[1])
+            if overlap / ocr_area >= 0.75:
+                return True
+            # Disjoint boxes can contain repeated visible text. Keep them so
+            # a genuine repeated label in an image remains reviewable.
+            continue
+        original = "".join(
+            char
+            for char in unicodedata.normalize(
+                "NFKC", str(source.get("text", ""))
+            ).casefold()
+            if char.isalnum()
+        )
+        recognized = "".join(
+            char
+            for char in unicodedata.normalize(
+                "NFKC", str(ocr.get("text", ""))
+            ).casefold()
+            if char.isalnum()
+        )
+        if (
+            original
+            and recognized
+            and (
+                original == recognized
+                or SequenceMatcher(None, original, recognized).ratio() >= 0.85
+            )
+        ):
+            return True
+    return False
 
 
 def _pages(raw_pages: list[dict[str, Any]]) -> list[_Page]:
@@ -96,11 +156,24 @@ def _pages(raw_pages: list[dict[str, Any]]) -> list[_Page]:
         )
         ocr = raw_page.get("ocr_result")
         ocr_blocks = ocr.get("blocks", []) if isinstance(ocr, dict) else []
-        # Source whitespace and punctuation are authoritative. Mixing an OCR
-        # transcription of the same content creates fake rule findings.
-        raw_blocks = source_blocks or ocr_blocks
-        if not isinstance(raw_blocks, list):
-            raw_blocks = []
+        source_blocks = (
+            [block for block in source_blocks if isinstance(block, dict)]
+            if isinstance(source_blocks, list)
+            else []
+        )
+        ocr_blocks = (
+            [block for block in ocr_blocks if isinstance(block, dict)]
+            if isinstance(ocr_blocks, list)
+            else []
+        )
+        # Preserve image-only text that has no source text box. In covered
+        # regions the source remains authoritative for punctuation/whitespace.
+        # Include hidden-role source boxes in coverage to preserve white lists.
+        raw_blocks = source_blocks + [
+            block
+            for block in ocr_blocks
+            if not _covered_by_source(block, source_blocks)
+        ]
         blocks = [
             _Block(
                 text=str(block["text"]),
@@ -169,21 +242,22 @@ def _number(value: str) -> int:
 
 def _page_number(block: _Block, page: _Page) -> tuple[int, int | None] | None:
     text = block.text.strip()
-    explicit = re.fullmatch(
-        r"第?\s*(\d+)\s*页(?:\s*[/／，,]?\s*共?\s*(\d+)\s*页)?",
-        text,
-    )
-    if explicit is None:
-        explicit = re.fullmatch(r"(\d+)\s*[/／]\s*(\d+)", text)
-    if explicit:
-        groups = explicit.groups()
-        return int(groups[0]), int(groups[1]) if groups[1] else None
     footer = (
         block.bbox is not None
         and page.height > 0
         and block.bbox[1] >= page.height * 0.8
     )
-    if (footer or block.role == "page_number") and re.fullmatch(r"\d+", text):
+    has_page_role = block.role == "page_number"
+    explicit = re.fullmatch(
+        r"第?\s*(\d+)\s*页(?:\s*[/／，,]?\s*共?\s*(\d+)\s*页)?",
+        text,
+    )
+    if explicit is None and (footer or has_page_role):
+        explicit = re.fullmatch(r"(\d+)\s*[/／]\s*(\d+)", text)
+    if explicit:
+        groups = explicit.groups()
+        return int(groups[0]), int(groups[1]) if groups[1] else None
+    if (footer or has_page_role) and re.fullmatch(r"\d+", text):
         return int(text), None
     return None
 
@@ -200,7 +274,9 @@ def _page_numbers(pages: list[_Page]) -> list[dict[str, Any]]:
             number, total = value
             reasons = []
             if number in seen:
-                reasons.append(f"显示页码 {number} 已在第 {seen[number]} 页出现")
+                reasons.append(
+                    f"显示页码 {number} 已在第 {seen[number]} 页出现"
+                )
             elif previous and number != previous[1] + page.index - previous[0]:
                 reasons.append(
                     f"第 {previous[0]} 页显示 {previous[1]}，"
@@ -213,8 +289,12 @@ def _page_numbers(pages: list[_Page]) -> list[dict[str, Any]]:
             if reasons:
                 issues.append(
                     _issue(
-                        page, block, "page_numbers", "页码与页数",
-                        "显示页码或总页数不一致", "；".join(reasons),
+                        page,
+                        block,
+                        "page_numbers",
+                        "页码与页数",
+                        "显示页码或总页数不一致",
+                        "；".join(reasons),
                         "核对显示页码、实际页序和总页数。",
                     )
                 )
@@ -242,24 +322,32 @@ def _numbering(pages: list[_Page]) -> list[dict[str, Any]]:
             if not _OPTION.search(block.text):
                 events.extend(
                     ("圈号", _CIRCLED.index(char) + 1)
-                    for char in block.text if char in _CIRCLED
+                    for char in block.text
+                    if char in _CIRCLED
                 )
             for label, number in events:
                 previous = (
                     (page.index, circled)
-                    if label == "圈号" else labels.get(label)
+                    if label == "圈号"
+                    else labels.get(label)
                 )
                 if previous and previous[1] is not None:
                     old = previous[1]
                     if number != old + 1:
-                        kind = "重复" if number == old else (
-                            "顺序颠倒" if number < old else "跳号"
+                        kind = (
+                            "重复"
+                            if number == old
+                            else ("顺序颠倒" if number < old else "跳号")
                         )
                         issues.append(
                             _issue(
-                                page, block, "numbering", "编号连续性",
+                                page,
+                                block,
+                                "numbering",
+                                "编号连续性",
                                 f"{label}编号{kind}",
-                                f"前一编号为第 {previous[0]} 页的 {label}{old}，"
+                                f"前一编号为第 {previous[0]} 页的 "
+                                f"{label}{old}，"
                                 f"当前为 {label}{number}",
                                 "核对是否为延续讲解，并检查编号顺序。",
                             )
@@ -286,7 +374,8 @@ def _punctuation(pages: list[_Page]) -> list[dict[str, Any]]:
             text = re.sub(
                 r"[\[(（][^\n\u4e00-\u9fff]{1,30},"
                 r"[^\n\u4e00-\u9fff]{1,30}[\])）]",
-                "", block.text,
+                "",
+                block.text,
             )
             for char in text:
                 if char in pairs:
@@ -295,14 +384,17 @@ def _punctuation(pages: list[_Page]) -> list[dict[str, Any]]:
                     if stack and pairs[stack[-1][0]] == char:
                         stack.pop()
                     else:
-                        unmatched.setdefault(
-                            id(block), (block, [])
-                        )[1].append(char)
+                        unmatched.setdefault(id(block), (block, []))[1].append(
+                            char
+                        )
             matches = mixed.findall(text)
             if matches:
                 issues.append(
                     _issue(
-                        page, block, "punctuation", "标点与全半角",
+                        page,
+                        block,
+                        "punctuation",
+                        "标点与全半角",
                         "中文句子中混用英文标点",
                         "原文包含：" + "、".join(dict.fromkeys(matches)),
                         "核对英文标点是否应改为对应中文全角标点。",
@@ -313,7 +405,10 @@ def _punctuation(pages: list[_Page]) -> list[dict[str, Any]]:
         for block, chars in unmatched.values():
             issues.append(
                 _issue(
-                    page, block, "punctuation", "标点配对",
+                    page,
+                    block,
+                    "punctuation",
+                    "标点配对",
                     "引号或括号未正确配对",
                     "整页配对检查发现未匹配符号：" + " ".join(chars),
                     "对照原课件补全或调整成对标点。",
@@ -337,7 +432,11 @@ def _options(pages: list[_Page]) -> list[dict[str, Any]]:
             events.extend((label, block) for label in labels)
         if not events:
             continue
-        question = bool(re.search(r"选择|选项|下列|有几[个种项]|哪一|正确的|错误的", page_text))
+        question = bool(
+            re.search(
+                r"选择|选项|下列|有几[个种项]|哪一|正确的|错误的", page_text
+            )
+        )
         if len(events) < 2 and not (question or explicit_count):
             continue
         groups: list[list[tuple[str, _Block]]] = [[]]
@@ -354,7 +453,9 @@ def _options(pages: list[_Page]) -> list[dict[str, Any]]:
             extra = sorted(set(labels).difference(expected))
             if not (missing or repeated or extra):
                 continue
-            reasons = [f"本题检测到选项 {'/'.join(labels)}，应有 {expected_count} 个"]
+            reasons = [
+                f"本题检测到选项 {'/'.join(labels)}，应有 {expected_count} 个"
+            ]
             if missing:
                 reasons.append("缺少 " + "/".join(missing))
             if repeated:
@@ -363,8 +464,12 @@ def _options(pages: list[_Page]) -> list[dict[str, Any]]:
                 reasons.append("多出 " + "/".join(extra))
             issues.append(
                 _issue(
-                    page, group[0][1], "options", "选项完整性",
-                    "选项数量或标号不完整", "；".join(reasons),
+                    page,
+                    group[0][1],
+                    "options",
+                    "选项完整性",
+                    "选项数量或标号不完整",
+                    "；".join(reasons),
                     "核对题干要求及 A/B/C/D 等选项是否齐全。",
                     severity="medium",
                 )
@@ -376,22 +481,38 @@ def _placeholders(pages: list[_Page]) -> list[dict[str, Any]]:
     issues = []
     explicit = re.compile(
         r"\bTODO\b|[？?]{3,}|单击此处添加|在此处输入|"
-        r"(?:待补充|待替换|待完善|占位符|请输入标题)", re.IGNORECASE
+        r"(?:待补充|待替换|待完善|占位符|请输入标题)",
+        re.IGNORECASE,
     )
-    template = re.compile(r"(?:标题|副标题|作者|日期|占位|待填写)\s*[:：]?\s*[_＿—-]{3,}")
-    answer_blank = re.compile(r"答案|填空|填入|补全|在横线上|请.{0,8}填写|(?:答|解)\s*[:：]")
+    template = re.compile(
+        r"(?:标题|副标题|作者|日期|占位|待填写)\s*[:：]?\s*[_＿—-]{3,}"
+    )
+    answer_blank = re.compile(
+        r"答案|填空|填入|补全|在横线上|请.{0,8}填写|(?:答|解)\s*[:：]"
+    )
+    assignment = re.compile(r"填空|填入|补全|在横线上|请.{0,12}填写")
     for page in pages:
+        # Instructions and their answer boxes are often separate PPT shapes.
+        # Explicit drafting markers still report even on an exercise page.
+        exercise_page = any(
+            assignment.search(item.text) for item in page.blocks
+        )
         for block in page.blocks:
             markers = explicit.findall(block.text)
             if (
-                not markers and template.search(block.text)
+                not markers
+                and template.search(block.text)
                 and not answer_blank.search(block.text)
+                and not exercise_page
             ):
                 markers = ["模板字段后的连续空白横线"]
             if markers:
                 issues.append(
                     _issue(
-                        page, block, "placeholders", "页面残留",
+                        page,
+                        block,
+                        "placeholders",
+                        "页面残留",
                         "可能存在未替换的占位内容",
                         "原文包含：" + "、".join(dict.fromkeys(markers)),
                         "核对占位内容并替换为正式文字。",
@@ -427,7 +548,10 @@ def _spacing(pages: list[_Page]) -> list[dict[str, Any]]:
                 spaced_block, spaced = examples[True]
                 issues.append(
                     _issue(
-                        page, spaced_block, "spacing", "全半角与空格",
+                        page,
+                        spaced_block,
+                        "spacing",
+                        "全半角与空格",
                         f"同一页{name}之间的空格不一致",
                         f"本页同时出现“{compact}”与“{spaced}”两种格式",
                         "按本页统一的排版规范核对空格。",

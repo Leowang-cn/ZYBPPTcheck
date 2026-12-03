@@ -643,6 +643,7 @@ h3 {
   display: flex;
   align-items: center;
   gap: 9px;
+  flex-wrap: wrap;
 }
 .filter-controls .el-select {
   width: 128px;
@@ -1098,6 +1099,56 @@ kbd {
 .manual-tag {
   color: #6f9387;
   background: #e9f2ed;
+}
+.source-tag.model {
+  color: #627ca0;
+  background: #eef3fa;
+}
+.source-tag.dual {
+  color: #5a7564;
+  background: #e2efe4;
+  font-weight: 600;
+}
+.source-tag.rule {
+  color: #827095;
+  background: #f1edf6;
+}
+.source-tag.manual {
+  color: #6f9387;
+  background: #e9f2ed;
+}
+.confidence-tag {
+  color: #8b927e;
+  background: #f3f4ee;
+}
+.page-render-warning {
+  border-radius: 0;
+  flex-shrink: 0;
+}
+.page-render-warning .el-alert__title {
+  font-size: 11px;
+  line-height: 1.7;
+}
+.issue-render-warning {
+  margin: 10px 0 0;
+  padding: 7px 9px;
+  color: #a18042;
+  background: #fcf7e9;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.7;
+}
+.issue-evidence {
+  color: #7c8871;
+  font-size: 11px;
+  line-height: 1.7;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.issue-evidence > span {
+  color: #9ea88e;
+  font-size: 10px;
+  margin-right: 6px;
 }
 .whole-page-tag {
   color: #99a087;

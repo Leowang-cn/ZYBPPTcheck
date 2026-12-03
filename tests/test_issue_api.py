@@ -258,6 +258,9 @@ def test_manual_issue_defaults_and_page_ownership(issue_client):
         assert issue["category"] == "其他"
         assert issue["severity"] == "medium"
         assert issue["source"] == "manual"
+        assert issue["sources"] == ["manual"]
+        assert issue["confidence"] == 0.5
+        assert issue["evidence"] is None
         assert issue["edited_by_user"] is True
         assert issue["confirm_state"] == "pending"
         assert issue["bbox"] is None
@@ -283,6 +286,51 @@ def test_manual_issue_defaults_and_page_ownership(issue_client):
         ).status_code
         == 409
     )
+
+
+@pytest.mark.parametrize(
+    "warning, expected_warning",
+    [
+        ("MathType object may render differently", True),
+        ("检测到公式重叠风险", True),
+        ("formula_overlap_risk", True),
+        ("ordinary rendering notice", False),
+    ],
+)
+def test_page_exposes_render_warnings_without_hiding_issues(
+    issue_client, warning, expected_warning
+):
+    with issue_client.app.state.sessions() as session:
+        page = session.get(Page, "page")
+        page.source_text = {"render_warnings": [warning]}
+        page.review_raw = {
+            "warnings": [warning],
+            "review_models": {"primary": "actual-a", "secondary": "actual-b"},
+        }
+        issue = session.get(Issue, "issue")
+        issue.sources = ["qwen3.6-plus", "qwen3.7-max"]
+        issue.confidence = 0.1
+        issue.evidence = "前后页的性质编号不一致"
+        session.commit()
+    page = issue_client.get("/api/pages/page").json()
+    assert page["warnings"] == [warning]
+    message = (
+        "该页含公式对象，转换后可能有排版失真，请对照原课件核对"
+        if expected_warning
+        else ""
+    )
+    assert page["render_warning"] == message
+    assert len(page["issues"]) == 1
+    assert page["issues"][0]["sources"] == ["qwen3.6-plus", "qwen3.7-max"]
+    assert page["issues"][0]["confidence"] == 0.1
+    assert page["issues"][0]["evidence"] == "前后页的性质编号不一致"
+    assert page["review_models"] == {
+        "primary": "actual-a",
+        "secondary": "actual-b",
+    }
+    listing = issue_client.get("/api/coursewares/courseware/pages").json()
+    assert listing["items"][0]["render_warning"] == message
+    assert listing["items"][0]["issue_count"] == 1
 
 
 def _csv_rows(response):
@@ -456,3 +504,19 @@ def test_submit_edit_add_confirm_and_export_workflow(monkeypatch, tmp_path):
         assert not list(
             app.state.settings.data_dir.glob("review-images-*.zip")
         )
+
+
+def test_existing_model_category_can_be_preserved_when_editing(issue_client):
+    with issue_client.app.state.sessions() as session:
+        issue = session.get(Issue, "issue")
+        issue.category = "模型细分类别"
+        session.commit()
+    result = issue_client.patch(
+        "/api/issues/issue",
+        json={
+            "category": "模型细分类别",
+            "problem": "教研员修改后的问题",
+        },
+    )
+    assert result.status_code == 200
+    assert result.json()["category"] == "模型细分类别"

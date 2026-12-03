@@ -20,7 +20,11 @@ from ..config import Settings
 from ..llm.client import LLMError, OpenAICompatibleClient
 from ..llm.fake import FakeLLM
 from ..models import Courseware, Issue, Page, ReviewJob, new_id
-from ..render_client import CookieInvalidError, RenderClient, RenderServiceError
+from ..render_client import (
+    CookieInvalidError,
+    RenderClient,
+    RenderServiceError,
+)
 from ..storage import Storage
 from .logic import (
     OCR_PROMPT,
@@ -28,7 +32,8 @@ from .logic import (
     filter_and_dedupe_issues,
     locate_issue,
     ocr_blocks_to_pixels,
-    ocr_text_summary,
+    page_outline,
+    page_title,
     review_user_prompt,
     source_blocks_for_model,
 )
@@ -51,7 +56,10 @@ class CookieVault:
 
     def put(self, courseware_id: str, cookie: str) -> None:
         if cookie:
-            self._values[courseware_id] = (cookie, time.monotonic() + self.ttl_s)
+            self._values[courseware_id] = (
+                cookie,
+                time.monotonic() + self.ttl_s,
+            )
 
     def get(self, courseware_id: str) -> str | None:
         item = self._values.get(courseware_id)
@@ -133,7 +141,9 @@ class JobWorker:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.error("Job processing failed (type=%s)", type(exc).__name__)
+                logger.error(
+                    "Job processing failed (type=%s)", type(exc).__name__
+                )
                 await self._fail_job(job_id, "任务处理失败")
             finally:
                 self.queue.task_done()
@@ -156,7 +166,11 @@ class JobWorker:
             session.commit()
             await self.progress.set(
                 job_id,
-                {"status": "running", "completed": 0, "total": len(courseware_ids)},
+                {
+                    "status": "running",
+                    "completed": 0,
+                    "total": len(courseware_ids),
+                },
             )
 
         errors: list[str] = []
@@ -175,7 +189,8 @@ class JobWorker:
                     errors.append("课件处理失败")
                     self._set_courseware_error(courseware_id, "课件处理失败")
                     logger.error(
-                        "Courseware processing failed (type=%s)", type(exc).__name__
+                        "Courseware processing failed (type=%s)",
+                        type(exc).__name__,
                     )
                 completed += 1
                 await self.progress.set(
@@ -208,10 +223,14 @@ class JobWorker:
 
         if source_type == "url":
             cookie = self.cookies.get(courseware_id) or ""
-            render_data = await self.render.render_url(source_url or "", cookie)
+            render_data = await self.render.render_url(
+                source_url or "", cookie
+            )
         else:
             if not original_key:
-                raise RenderServiceError(400, "missing_original", "课件原文件不存在")
+                raise RenderServiceError(
+                    400, "missing_original", "课件原文件不存在"
+                )
             original = await asyncio.to_thread(self.storage.read, original_key)
             render_data = await self.render.render_file(display_name, original)
 
@@ -233,7 +252,8 @@ class JobWorker:
             with self.sessions() as session:
                 existing = session.scalar(
                     select(Page).where(
-                        Page.courseware_id == courseware_id, Page.index == index
+                        Page.courseware_id == courseware_id,
+                        Page.index == index,
                     )
                 )
                 if existing and existing.status == "done":
@@ -262,12 +282,15 @@ class JobWorker:
             thumb_out = BytesIO()
             thumb.convert("RGB").save(thumb_out, format="JPEG", quality=85)
             await asyncio.to_thread(self.storage.put, image_key, page_bytes)
-            await asyncio.to_thread(self.storage.put, thumb_key, thumb_out.getvalue())
+            await asyncio.to_thread(
+                self.storage.put, thumb_key, thumb_out.getvalue()
+            )
 
             with self.sessions() as session:
                 page = session.scalar(
                     select(Page).where(
-                        Page.courseware_id == courseware_id, Page.index == index
+                        Page.courseware_id == courseware_id,
+                        Page.index == index,
                     )
                 )
                 if page is None:
@@ -315,7 +338,9 @@ class JobWorker:
         self._persist_ocr_results(page_records, ocr_results)
         for index, record in page_records.items():
             if index not in ocr_results:
-                record["ocr_error"] = "页面 OCR 失败，已继续按图片和源文件原文审核"
+                record["ocr_error"] = (
+                    "页面 OCR 失败，已继续按图片和源文件原文审核"
+                )
                 ocr_results[index] = {"blocks": []}
 
         reviewable = {
@@ -330,6 +355,7 @@ class JobWorker:
             review_model,
             prompt_text,
             len(rendered_pages),
+            self._courseware_context(courseware_id),
         )
         for index, record in reviewable.items():
             result = review_results.get(index)
@@ -341,18 +367,26 @@ class JobWorker:
             if result is None:
                 continue
             review_raw, source_blocks = result
-            review_raw["issues"] = merge_issues([
-                *review_raw.get("issues", []),
-                *rule_issues.get(index, []),
-            ])
+            review_raw["issues"] = merge_issues(
+                [
+                    *review_raw.get("issues", []),
+                    *rule_issues.get(index, []),
+                ]
+            )
             await self._save_review_result(
-                record, ocr_results[index], review_raw, source_blocks, prompt_text
+                record,
+                ocr_results[index],
+                review_raw,
+                source_blocks,
+                prompt_text,
             )
 
         with self.sessions() as session:
             statuses = list(
                 session.scalars(
-                    select(Page.status).where(Page.courseware_id == courseware_id)
+                    select(Page.status).where(
+                        Page.courseware_id == courseware_id
+                    )
                 ).all()
             )
             courseware = session.get(Courseware, courseware_id)
@@ -377,18 +411,48 @@ class JobWorker:
         self, courseware_id: str
     ) -> dict[int, list[dict[str, Any]]]:
         with self.sessions() as session:
-            pages = session.scalars(select(Page).where(
-                Page.courseware_id == courseware_id
-            ).order_by(Page.index)).all()
-            records = [{"index": page.index, "width": page.width,
-                        "height": page.height, "source_text": page.source_text,
-                        "ocr_result": page.ocr_result} for page in pages]
+            pages = session.scalars(
+                select(Page)
+                .where(Page.courseware_id == courseware_id)
+                .order_by(Page.index)
+            ).all()
+            records = [
+                {
+                    "index": page.index,
+                    "width": page.width,
+                    "height": page.height,
+                    "source_text": page.source_text,
+                    "ocr_result": page.ocr_result,
+                }
+                for page in pages
+            ]
         results: dict[int, list[dict[str, Any]]] = {}
-        for issue in run_rules(records, {
-            name: name in self.settings.review_enabled_rules for name in RULE_NAMES
-        }):
+        for issue in run_rules(
+            records,
+            {
+                name: name in self.settings.review_enabled_rules
+                for name in RULE_NAMES
+            },
+        ):
             results.setdefault(issue["page_index"], []).append(issue)
         return results
+
+    def _courseware_context(
+        self, courseware_id: str
+    ) -> dict[int, dict[str, Any]]:
+        with self.sessions() as session:
+            pages = session.scalars(
+                select(Page)
+                .where(Page.courseware_id == courseware_id)
+                .order_by(Page.index)
+            ).all()
+            return {
+                page.index: {
+                    "source_text": page.source_text,
+                    "ocr_result": page.ocr_result,
+                }
+                for page in pages
+            }
 
     def _model_config(self, name: str, required_role: str) -> dict[str, Any]:
         if name.startswith("fake-"):
@@ -404,13 +468,17 @@ class JobWorker:
             raise LLMError("llm_model_unconfigured", "所选模型未配置")
         role = config.get("role")
         if role not in {required_role, "both"}:
-            raise LLMError("llm_model_role_invalid", "所选模型不支持该处理步骤")
+            raise LLMError(
+                "llm_model_role_invalid", "所选模型不支持该处理步骤"
+            )
         return config
 
     async def _run_page_ocr(
         self, records: dict[int, dict[str, Any]], model_name: str
     ) -> dict[int, dict[str, Any] | Exception]:
-        async def run_one(index: int, record: dict[str, Any]) -> dict[str, Any]:
+        async def run_one(
+            index: int, record: dict[str, Any]
+        ) -> dict[str, Any]:
             config = self._model_config(model_name, "ocr")
             if not config.get("vision", False):
                 raise LLMError("llm_model_not_vision", "OCR 模型不支持图片")
@@ -471,7 +539,32 @@ class JobWorker:
         model_name: str,
         prompt_text: str,
         page_count: int,
+        context_pages: dict[int, dict[str, Any]] | None = None,
     ) -> dict[int, tuple[dict[str, Any], list[dict[str, Any]]] | Exception]:
+        context = context_pages or {
+            index: {
+                "source_text": records.get(index, {}).get("source_text"),
+                "ocr_result": result if isinstance(result, dict) else None,
+            }
+            for index, result in ocr_results.items()
+        }
+        titles = "\n".join(
+            f"第 {index} 页："
+            + page_title(item.get("ocr_result"), item.get("source_text"))
+            for index, item in sorted(context.items())
+        )
+
+        def summaries(indexes: range) -> str:
+            return "\n".join(
+                f"第 {index} 页：\n"
+                + page_outline(
+                    context[index].get("ocr_result"),
+                    context[index].get("source_text"),
+                )
+                for index in indexes
+                if index in context
+            )
+
         async def run_one(
             index: int, record: dict[str, Any]
         ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -483,8 +576,10 @@ class JobWorker:
                 record["width"],
                 record["height"],
             )
-            previous = ocr_text_summary(ocr_results.get(index - 1))
-            following = ocr_text_summary(ocr_results.get(index + 1))
+            previous = summaries(range(max(1, index - 2), index))
+            following = summaries(
+                range(index + 1, min(page_count, index + 2) + 1)
+            )
             name = record["display_name"]
             user_prompt = review_user_prompt(
                 name,
@@ -498,11 +593,15 @@ class JobWorker:
                 str(record["source_text"].get("notes", ""))
                 if isinstance(record["source_text"], dict)
                 else "",
+                titles,
             )
             model_names = [model_name]
             if self.settings.second_review_enabled:
                 second = self.settings.second_review_model
-                if model_name.startswith("fake-") and not self.settings.llm_api_key:
+                if (
+                    model_name.startswith("fake-")
+                    and not self.settings.llm_api_key
+                ):
                     second = "fake-review-secondary"
                 if second != model_name:
                     model_names.append(second)
@@ -510,10 +609,14 @@ class JobWorker:
             async def review_model(name: str) -> dict[str, Any]:
                 config = self._model_config(name, "review")
                 image_bytes = None
-                if self.settings.review_with_image and config.get("vision", False):
+                if self.settings.review_with_image and config.get(
+                    "vision", False
+                ):
                     image_bytes = record["bytes"]
                 if name.startswith("fake-"):
-                    return await asyncio.to_thread(self.fake_llm.review, ocr_result)
+                    return await asyncio.to_thread(
+                        self.fake_llm.review, ocr_result
+                    )
                 return await self.llm.review(
                     name, REVIEW_SYSTEM_PROMPT, user_prompt, image_bytes
                 )
@@ -541,9 +644,12 @@ class JobWorker:
                 "issues": merge_issues(issues),
                 "model_outputs": outputs,
                 "model_errors": errors,
-                "review_models": {"primary": model_name,
-                                  "secondary": model_names[-1]
-                                  if len(model_names) > 1 else None},
+                "review_models": {
+                    "primary": model_name,
+                    "secondary": model_names[-1]
+                    if len(model_names) > 1
+                    else None,
+                },
             }, source_blocks
 
         indexes = list(records)
@@ -571,6 +677,20 @@ class JobWorker:
         issue_rows: list[Issue] = []
         marks: list[tuple[int, list]] = []
         for seq, raw_issue in enumerate(clean_issues, start=1):
+            original = str(raw_issue.get("original_text") or "").strip()
+            if not original:
+                ids = raw_issue.get("block_ids") or []
+                anchors = [
+                    str(block.get("text") or "")
+                    for block in ocr_result.get("blocks", [])
+                    if block.get("id") in ids
+                ]
+                original = "\n".join(text for text in anchors if text.strip())
+                if not original:
+                    original = (
+                        f"第 {self._page_index(record['id'])} 页（整页）"
+                    )
+                raw_issue["original_text"] = original
             bbox, bbox_source = locate_issue(
                 raw_issue, ocr_result.get("blocks", []), source_blocks
             )
@@ -578,8 +698,10 @@ class JobWorker:
                 bbox, bbox_source = [raw_issue["bbox"]], "rule"
             reason = str(raw_issue.get("reason") or "")
             if not bbox:
-                reason = (reason + "；整页核对：未能匹配具体文字框，请对照本页"
-                          "检查上述原文及问题。").lstrip("；")
+                reason = (
+                    reason + "；整页核对：未能匹配具体文字框，请对照本页"
+                    "检查上述原文及问题。"
+                ).lstrip("；")
             issue_rows.append(
                 Issue(
                     id=new_id(),
@@ -589,7 +711,7 @@ class JobWorker:
                     seq=seq,
                     category=str(raw_issue.get("category", "其他")),
                     severity=str(raw_issue.get("severity", "low")),
-                    original_text=str(raw_issue.get("original_text", "")),
+                    original_text=original,
                     problem=str(raw_issue.get("problem", "")),
                     reason=reason,
                     suggestion=str(raw_issue.get("suggestion", "")),
@@ -611,7 +733,9 @@ class JobWorker:
             f"annotated/{self._page_index(record['id']):03d}.png"
         )
         annotated_bytes = annotate_image(record["bytes"], marks)
-        await asyncio.to_thread(self.storage.put, annotated_key, annotated_bytes)
+        await asyncio.to_thread(
+            self.storage.put, annotated_key, annotated_bytes
+        )
         with self.sessions() as session:
             page = session.get(Page, record["id"])
             if page:
@@ -625,9 +749,16 @@ class JobWorker:
                 errors = review_raw.get("model_errors") or {}
                 page.status = "failed" if errors else "done"
                 page.error = (
-                    "部分模型审核未完成；已保留其他来源的问题："
-                    + "；".join(f"{name}: {error}" for name, error in errors.items())
-                ) if errors else None
+                    (
+                        "部分模型审核未完成；已保留其他来源的问题："
+                        + "；".join(
+                            f"{name}: {error}"
+                            for name, error in errors.items()
+                        )
+                    )
+                    if errors
+                    else None
+                )
                 page.issues.clear()
                 for issue in issue_rows:
                     session.add(issue)
@@ -662,7 +793,11 @@ class JobWorker:
             if page.status == "running":
                 raise RuntimeError("页面仍在处理中")
             courseware = session.get(Courseware, page.courseware_id)
-            job = session.get(ReviewJob, courseware.job_id) if courseware else None
+            job = (
+                session.get(ReviewJob, courseware.job_id)
+                if courseware
+                else None
+            )
             if courseware is None or job is None:
                 raise LookupError("页面所属任务不存在")
             if job.status in {"queued", "running"}:
@@ -732,6 +867,7 @@ class JobWorker:
             review_model,
             prompt_text,
             page_count,
+            self._courseware_context(record["courseware_id"]),
         )
         result = results.get(page_index)
         if isinstance(result, Exception) or result is None:
@@ -741,9 +877,12 @@ class JobWorker:
             raise LLMError("rereview_failed", safe_error)
         review_raw, source_blocks = result
         rules = self._courseware_rule_issues(record["courseware_id"])
-        review_raw["issues"] = merge_issues([
-            *review_raw.get("issues", []), *rules.get(page_index, []),
-        ])
+        review_raw["issues"] = merge_issues(
+            [
+                *review_raw.get("issues", []),
+                *rules.get(page_index, []),
+            ]
+        )
         await self._save_review_result(
             record, current_ocr, review_raw, source_blocks, prompt_text
         )
@@ -777,10 +916,14 @@ class JobWorker:
             if courseware and job:
                 page_statuses = list(
                     session.scalars(
-                        select(Page.status).where(Page.courseware_id == courseware.id)
+                        select(Page.status).where(
+                            Page.courseware_id == courseware.id
+                        )
                     ).all()
                 )
-                if page_statuses and all(status == "done" for status in page_statuses):
+                if page_statuses and all(
+                    status == "done" for status in page_statuses
+                ):
                     courseware.status = "done"
                     courseware.error = None
                 elif any(status == "done" for status in page_statuses):
@@ -791,7 +934,9 @@ class JobWorker:
                     courseware.error = "页面处理失败"
                 courseware_statuses = list(
                     session.scalars(
-                        select(Courseware.status).where(Courseware.job_id == job.id)
+                        select(Courseware.status).where(
+                            Courseware.job_id == job.id
+                        )
                     ).all()
                 )
                 if courseware_statuses and all(
@@ -800,15 +945,19 @@ class JobWorker:
                     job.status = "done"
                     job.error = None
                 elif any(
-                    status in {"done", "partial"} for status in courseware_statuses
+                    status in {"done", "partial"}
+                    for status in courseware_statuses
                 ):
                     job.status = "partial"
                 else:
                     job.status = "failed"
                 job.finished_at = _now()
                 session.commit()
-        return {"page_id": page_id, "status": page.status if page else "failed",
-                "issues": issues}
+        return {
+            "page_id": page_id,
+            "status": page.status if page else "failed",
+            "issues": issues,
+        }
 
     def _set_courseware_error(self, courseware_id: str, error: str) -> None:
         with self.sessions() as session:
@@ -825,12 +974,16 @@ class JobWorker:
                 return
             statuses = list(
                 session.scalars(
-                    select(Courseware.status).where(Courseware.job_id == job_id)
+                    select(Courseware.status).where(
+                        Courseware.job_id == job_id
+                    )
                 ).all()
             )
             if statuses and all(status == "done" for status in statuses):
                 job.status = "done"
-            elif statuses and any(status in {"done", "partial"} for status in statuses):
+            elif statuses and any(
+                status in {"done", "partial"} for status in statuses
+            ):
                 job.status = "partial"
             else:
                 job.status = "failed"

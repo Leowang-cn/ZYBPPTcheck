@@ -86,7 +86,13 @@ def test_startup_migration_preserves_legacy_rows_and_is_idempotent(tmp_path):
         columns = {
             item["name"] for item in inspect(engine).get_columns("issue")
         }
-        assert {"source", "edited_by_user", "sources", "confidence", "evidence"} <= columns
+        assert {
+            "source",
+            "edited_by_user",
+            "sources",
+            "confidence",
+            "evidence",
+        } <= columns
         with sessions() as session:
             issue = session.get(Issue, "issue-1")
             assert issue.source == "model"

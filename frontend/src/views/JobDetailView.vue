@@ -14,6 +14,7 @@ import {
   severityLabels,
   stateLabels,
 } from "../api";
+import { compareIssues, matchesSource } from "../review";
 const props = defineProps({ jobId: { type: String, required: true } });
 const job = ref(null),
   pageLists = ref({}),
@@ -23,6 +24,7 @@ const job = ref(null),
   pageLoading = ref(false),
   error = ref("");
 const categoryFilter = ref(""),
+  sourceFilter = ref(""),
   stateFilter = ref(""),
   editedFilter = ref(""),
   activeIssueId = ref(""),
@@ -63,14 +65,23 @@ const currentPosition = computed(() =>
 const currentName = computed(
   () => allPages.value[currentPosition.value]?.coursewareName || "",
 );
+const primaryModel = computed(
+  () => currentPage.value?.review_models?.primary || job.value?.review_model || "",
+);
+const secondaryModel = computed(
+  () => currentPage.value?.review_models?.secondary || "",
+);
 const filteredIssues = computed(() =>
   (currentPage.value?.issues || []).filter(
     (issue) =>
       (!categoryFilter.value || issue.category === categoryFilter.value) &&
+      matchesSource(
+        issue, sourceFilter.value, primaryModel.value, secondaryModel.value,
+      ) &&
       (!stateFilter.value || issue.confirm_state === stateFilter.value) &&
       (!editedFilter.value ||
         Boolean(issue.edited_by_user) === (editedFilter.value === "yes")),
-  ),
+  ).sort(compareIssues),
 );
 const categoryOptions = computed(() => [
   ...new Set([
@@ -400,6 +411,17 @@ onUnmounted(() => {
               :value="category"
               :label="category" /></el-select
           ><el-select
+            v-model="sourceFilter"
+            clearable
+            placeholder="全部来源"
+            aria-label="按来源筛选"
+            ><el-option label="双模型" value="dual" /><el-option
+              label="模型A" value="model_a" /><el-option
+              label="模型B" value="model_b" /><el-option
+              label="规则" value="rule" /><el-option
+              label="手动" value="manual"
+          /></el-select
+          ><el-select
             v-model="stateFilter"
             clearable
             placeholder="全部确认状态"
@@ -496,6 +518,14 @@ onUnmounted(() => {
               ></el-radio-group
             >
           </div>
+          <el-alert
+            v-if="currentPage?.render_warning"
+            :title="currentPage.render_warning"
+            type="warning"
+            :closable="false"
+            show-icon
+            class="page-render-warning"
+          />
           <div v-if="currentPage" class="image-subtoolbar">
             <span>{{ currentPage.width }} × {{ currentPage.height }}</span
             ><el-select v-model="zoom" size="small" aria-label="图片缩放"
@@ -628,6 +658,9 @@ onUnmounted(() => {
               :issue="issue"
               :active="activeIssueId === issue.id"
               :highlighted="hoveredIssueId === issue.id"
+              :primary-model="primaryModel"
+              :secondary-model="secondaryModel"
+              :render-warning="currentPage?.render_warning || ''"
               @select="selectIssue"
               @hover="(id) => (hoveredIssueId = id)"
               @saved="savedIssue"
@@ -652,11 +685,12 @@ onUnmounted(() => {
                 }}
               </p>
               <el-button
-                v-if="categoryFilter || stateFilter || editedFilter"
+                v-if="categoryFilter || sourceFilter || stateFilter || editedFilter"
                 text
                 type="primary"
                 @click="
                   categoryFilter = '';
+                  sourceFilter = '';
                   stateFilter = '';
                   editedFilter = '';
                 "
