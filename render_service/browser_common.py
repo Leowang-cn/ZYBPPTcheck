@@ -11,6 +11,8 @@ from typing import Any
 from PIL import Image, ImageChops
 from playwright.async_api import Page, Locator, TimeoutError as PlaywrightTimeoutError
 
+from .errors import RenderError
+
 DISABLE_MOTION = "*{animation-duration:0s!important;transition-duration:0s!important;animation-delay:0s!important}"
 
 # Capture all visible text ranges, excluding formula descendants. Range rectangles
@@ -136,27 +138,45 @@ async def stable_screenshot(
         await page.evaluate("() => new Promise(r=>requestAnimationFrame(()=>r(true)))")
         remaining = max(1, int((deadline - time.monotonic()) * 1000))
         try:
+            # Freeze CSS animations so looping pages can still settle on a frame.
             png = await (
-                target.screenshot(timeout=remaining)
+                target.screenshot(timeout=remaining, animations="disabled")
                 if target is not None
-                else page.screenshot(timeout=remaining)
+                else page.screenshot(timeout=remaining, animations="disabled")
             )
         except PlaywrightTimeoutError:
+            png = b""
             break
         digest = hashlib.sha256(png).digest()
         equal_frames = equal_frames + 1 if digest == previous else 0
         if equal_frames >= 2:
             return png, warnings
         previous = digest
-        await asyncio.sleep(0.12)
-    warnings.append("画面在10秒内未完全稳定，已截取当前状态")
+        await asyncio.sleep(0.25)
+    warnings.append("画面在 10 秒内未完全稳定，已截取当前状态")
     if not png:
-        png = await (
-            target.screenshot(timeout=1000)
-            if target is not None
-            else page.screenshot(timeout=1000)
-        )
+        png = await _final_screenshot(page, target)
     return png, warnings
+
+
+async def _final_screenshot(page: Page, target: Locator | None) -> bytes:
+    """Capture a page that never settles.
+
+    The deadline above is for stability detection only; the final capture needs
+    its own budget, otherwise a busy page fails here and the whole render dies.
+    """
+    last_error: Exception | None = None
+    for _ in range(2):
+        try:
+            return await (
+                target.screenshot(timeout=15_000, animations="disabled")
+                if target is not None
+                else page.screenshot(timeout=15_000, animations="disabled")
+            )
+        except PlaywrightTimeoutError as exc:
+            last_error = exc
+            await asyncio.sleep(0.5)
+    raise RenderError(422, "screenshot_timeout") from last_error
 
 
 def phash(image: Image.Image) -> int:

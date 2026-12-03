@@ -97,6 +97,7 @@ class RenderClient:
                 "unauthorized": "渲染服务鉴权失败",
                 "upload_too_large": "文件超过渲染服务大小限制",
                 "unsupported_file_type": "不支持的课件类型",
+                "screenshot_timeout": "页面持续动画导致截图超时，请尝试导出静态版本后重试",
             }
             raise RenderServiceError(
                 response.status_code,
