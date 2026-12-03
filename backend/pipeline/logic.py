@@ -203,7 +203,13 @@ def _is_production_note(
         for note in note_texts
     ):
         return True
-    if str(issue.get("category", "")) != "其他":
+    if re.search(r"ppt在此处.*视频|主讲录制|录制注意过渡", original, re.I):
+        return True
+    if str(issue.get("category", "")) not in {
+        "其他",
+        "制作备注残留",
+        "页面残留",
+    }:
         return False
     evidence = _compact(
         str(issue.get("problem") or "") + str(issue.get("reason") or "")

@@ -267,3 +267,19 @@ def test_only_explicit_whitelist_exempts_answer_blanks_and_branding():
     ]
     kept, _ = filter_and_dedupe_issues(issues)
     assert [item["original_text"] for item in kept] == ["标题：TODO"]
+
+
+def test_visible_production_notes_keep_their_exemption_in_any_category():
+    note = "ppt在此处分两个视频，主讲录制注意过渡"
+    issue = {
+        "category": "页面残留",
+        "original_text": note,
+        "problem": "页面包含录制备注",
+    }
+    kept, dropped = filter_and_dedupe_issues(
+        [issue],
+        prompt_text="制作备注默认不报",
+        source_text={"blocks": [{"text": note}]},
+    )
+    assert kept == []
+    assert dropped["production_note"] == 1
