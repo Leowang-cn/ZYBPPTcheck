@@ -32,6 +32,7 @@ from .logic import (
     review_user_prompt,
     source_blocks_for_model,
 )
+from .union import confidence_value, merge_issues
 
 logger = logging.getLogger("backend.pipeline")
 
@@ -447,7 +448,6 @@ class JobWorker:
         async def run_one(
             index: int, record: dict[str, Any]
         ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-            config = self._model_config(model_name, "review")
             ocr_result = ocr_results[index]
             if isinstance(ocr_result, Exception):
                 raise LLMError("ocr_failed", "页面 OCR 失败")
@@ -472,16 +472,50 @@ class JobWorker:
                 if isinstance(record["source_text"], dict)
                 else "",
             )
-            image_bytes = None
-            if self.settings.review_with_image and config.get("vision", False):
-                image_bytes = record["bytes"]
-            if model_name.startswith("fake-"):
-                raw = await asyncio.to_thread(self.fake_llm.review, ocr_result)
-            else:
-                raw = await self.llm.review(
-                    model_name, REVIEW_SYSTEM_PROMPT, user_prompt, image_bytes
+            model_names = [model_name]
+            if self.settings.second_review_enabled:
+                second = self.settings.second_review_model
+                if model_name.startswith("fake-") and not self.settings.llm_api_key:
+                    second = "fake-review-secondary"
+                if second != model_name:
+                    model_names.append(second)
+
+            async def review_model(name: str) -> dict[str, Any]:
+                config = self._model_config(name, "review")
+                image_bytes = None
+                if self.settings.review_with_image and config.get("vision", False):
+                    image_bytes = record["bytes"]
+                if name.startswith("fake-"):
+                    return await asyncio.to_thread(self.fake_llm.review, ocr_result)
+                return await self.llm.review(
+                    name, REVIEW_SYSTEM_PROMPT, user_prompt, image_bytes
                 )
-            return raw, source_blocks
+
+            results = await asyncio.gather(
+                *(review_model(name) for name in model_names),
+                return_exceptions=True,
+            )
+            issues: list[dict[str, Any]] = []
+            outputs: dict[str, Any] = {}
+            errors: dict[str, str] = {}
+            for name, result in zip(model_names, results):
+                if isinstance(result, Exception):
+                    errors[name] = self._safe_page_error(result, "审核")
+                    continue
+                outputs[name] = result
+                issues.extend(
+                    {**issue, "sources": [name], "page_index": index}
+                    for issue in result.get("issues", [])
+                    if isinstance(issue, dict)
+                )
+            return {
+                "issues": merge_issues(issues),
+                "model_outputs": outputs,
+                "model_errors": errors,
+                "review_models": {"primary": model_name,
+                                  "secondary": model_names[-1]
+                                  if len(model_names) > 1 else None},
+            }, source_blocks
 
         indexes = list(records)
         results = await asyncio.gather(
@@ -511,6 +545,10 @@ class JobWorker:
             bbox, bbox_source = locate_issue(
                 raw_issue, ocr_result.get("blocks", []), source_blocks
             )
+            reason = str(raw_issue.get("reason") or "")
+            if not bbox:
+                reason = (reason + "；整页核对：未能匹配具体文字框，请对照本页"
+                          "检查上述原文及问题。").lstrip("；")
             issue_rows.append(
                 Issue(
                     id=new_id(),
@@ -522,10 +560,14 @@ class JobWorker:
                     severity=str(raw_issue.get("severity", "low")),
                     original_text=str(raw_issue.get("original_text", "")),
                     problem=str(raw_issue.get("problem", "")),
-                    reason=str(raw_issue.get("reason", "")),
+                    reason=reason,
                     suggestion=str(raw_issue.get("suggestion", "")),
                     bbox=bbox,
                     bbox_source=bbox_source,
+                    source=str(raw_issue.get("source") or "model"),
+                    sources=raw_issue.get("sources") or [],
+                    confidence=confidence_value(raw_issue.get("confidence")),
+                    evidence=raw_issue.get("evidence"),
                     confirm_state="pending",
                     updated_at=_now(),
                 )
@@ -545,11 +587,16 @@ class JobWorker:
                 page.annotated_image_key = annotated_key
                 page.ocr_result = ocr_result
                 page.review_raw = {
+                    **review_raw,
                     "issues": clean_issues,
                     "filter_drops": drop_counts,
                 }
-                page.status = "done"
-                page.error = None
+                errors = review_raw.get("model_errors") or {}
+                page.status = "failed" if errors else "done"
+                page.error = (
+                    "部分模型审核未完成；已保留其他来源的问题："
+                    + "；".join(f"{name}: {error}" for name, error in errors.items())
+                ) if errors else None
                 page.issues.clear()
                 for issue in issue_rows:
                     session.add(issue)
@@ -680,6 +727,10 @@ class JobWorker:
                         "suggestion": issue.suggestion,
                         "bbox": issue.bbox,
                         "bbox_source": issue.bbox_source,
+                        "source": issue.source,
+                        "sources": issue.sources,
+                        "confidence": issue.confidence,
+                        "evidence": issue.evidence,
                     }
                     for issue in page.issues
                 ]
@@ -721,7 +772,8 @@ class JobWorker:
                     job.status = "failed"
                 job.finished_at = _now()
                 session.commit()
-        return {"page_id": page_id, "status": "done", "issues": issues}
+        return {"page_id": page_id, "status": page.status if page else "failed",
+                "issues": issues}
 
     def _set_courseware_error(self, courseware_id: str, error: str) -> None:
         with self.sessions() as session:

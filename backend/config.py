@@ -67,6 +67,8 @@ class Settings:
     default_review_model: str
     review_with_image: bool
     export_csv_verbose: bool
+    second_review_model: str = "qwen3.7-max"
+    second_review_enabled: bool = True
 
     @classmethod
     def from_env(
@@ -164,4 +166,6 @@ class Settings:
             default_review_model=get("DEFAULT_REVIEW_MODEL", "fake-review"),
             review_with_image=_bool(get("REVIEW_WITH_IMAGE", "true")),
             export_csv_verbose=_bool(get("EXPORT_CSV_VERBOSE", "false")),
+            second_review_model=get("SECOND_REVIEW_MODEL", "qwen3.7-max"),
+            second_review_enabled=_bool(get("SECOND_REVIEW_ENABLED", "true")),
         )

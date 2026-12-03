@@ -73,6 +73,8 @@ def test_startup_migration_preserves_legacy_rows_and_is_idempotent(tmp_path):
         session.commit()
     # Reproduce the schema from before editing metadata was introduced.
     with legacy_engine.begin() as connection:
+        for name in ("sources", "confidence", "evidence"):
+            connection.exec_driver_sql(f"ALTER TABLE issue DROP COLUMN {name}")
         connection.exec_driver_sql("ALTER TABLE issue DROP COLUMN source")
         connection.exec_driver_sql(
             "ALTER TABLE issue DROP COLUMN edited_by_user"
@@ -84,11 +86,14 @@ def test_startup_migration_preserves_legacy_rows_and_is_idempotent(tmp_path):
         columns = {
             item["name"] for item in inspect(engine).get_columns("issue")
         }
-        assert {"source", "edited_by_user"} <= columns
+        assert {"source", "edited_by_user", "sources", "confidence", "evidence"} <= columns
         with sessions() as session:
             issue = session.get(Issue, "issue-1")
             assert issue.source == "model"
             assert issue.edited_by_user is False
+            assert issue.sources == []
+            assert issue.confidence == 0.5
+            assert issue.evidence is None
             assert issue.problem == "原始问题"
         engine.dispose()
 

@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Float,
     Integer,
     JSON,
     String,
@@ -147,6 +148,13 @@ class Issue(Base):
     source: Mapped[str] = mapped_column(
         String(16), default="model", server_default="model"
     )
+    sources: Mapped[list[str]] = mapped_column(
+        JSON, default=list, server_default="[]"
+    )
+    confidence: Mapped[float] = mapped_column(
+        Float, default=0.5, server_default="0.5"
+    )
+    evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
     edited_by_user: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false()
     )

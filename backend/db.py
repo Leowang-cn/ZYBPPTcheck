@@ -18,6 +18,9 @@ def _migrate_issue_columns(engine: Engine) -> None:
     additions = {
         "source": "VARCHAR(16) NOT NULL DEFAULT 'model'",
         "edited_by_user": "BOOLEAN NOT NULL DEFAULT 0",
+        "sources": "JSON NOT NULL DEFAULT '[]'",
+        "confidence": "FLOAT NOT NULL DEFAULT 0.5",
+        "evidence": "TEXT",
     }
     with engine.begin() as connection:
         columns = {

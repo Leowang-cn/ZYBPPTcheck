@@ -17,6 +17,8 @@ def test_dotenv_values_are_overridden_by_environment(tmp_path: Path) -> None:
     assert settings.port == 8200
     assert settings.storage_provider == "local"
     assert settings.data_dir == tmp_path / "data"
+    assert settings.second_review_enabled is True
+    assert settings.second_review_model == "qwen3.7-max"
 
 
 def test_production_reports_all_missing_required_values(tmp_path: Path) -> None:
