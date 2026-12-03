@@ -111,7 +111,6 @@ def test_issue_filtering_and_deduplication() -> None:
     assert [(item["original_text"], item["problem"]) for item in result] == [
         ("不 等 式", "原词和建议相同"),
         ("情形", "将“情形”误写为“情形”"),
-        ("公式为空", "源文本中公式内容缺失"),
         (r"\not>", "公式写错"),
         ("a", "typo"),
         ("z", "other"),
@@ -126,7 +125,44 @@ def test_issue_filtering_and_deduplication() -> None:
         "invalid_issue": 1,
         "recognition_artifact": 0,
         "text_not_in_source": 0,
+        "mathtype_source_gap": 1,
     }
+
+
+def test_mathtype_source_gap_filter_is_limited_to_two_categories() -> None:
+    content_gap = {
+        "category": "内容缺失",
+        "original_text": "公式为空",
+        "problem": "源文本中公式内容缺失",
+    }
+    visual_gap = {
+        "category": "图文一致性",
+        "original_text": "图中的公式",
+        "problem": "图文不一致",
+    }
+    knowledge_error = {
+        "category": "知识性错误",
+        "original_text": "性质2",
+        "problem": "性质编号错误",
+    }
+    formula_warning = ["含 1 个 MathType 公式，原文缺失，依赖 OCR"]
+
+    kept, dropped = filter_and_dedupe_issues(
+        [content_gap], warnings=formula_warning
+    )
+    assert kept == []
+    assert dropped["mathtype_source_gap"] == 1
+
+    kept, dropped = filter_and_dedupe_issues([content_gap])
+    assert kept[0]["category"] == "内容缺失"
+    assert dropped["mathtype_source_gap"] == 0
+
+    kept, dropped = filter_and_dedupe_issues(
+        [visual_gap, knowledge_error],
+        source_text={"has_formula_objects": True},
+    )
+    assert [issue["category"] for issue in kept] == ["知识性错误"]
+    assert dropped["mathtype_source_gap"] == 1
 
 
 def test_source_text_drops_fullwidth_ocr_transcription_artifact() -> None:

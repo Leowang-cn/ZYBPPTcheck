@@ -151,6 +151,7 @@ _DROP_RULES = (
     "invalid_issue",
 )
 _SOURCE_TEXT_DROP_RULES = ("recognition_artifact", "text_not_in_source")
+_MATHTYPE_SOURCE_GAP_CATEGORIES = {"内容缺失", "图文一致性"}
 _ZERO_WIDTH = {"\u200b", "\u200c", "\u200d", "\u2060", "\ufeff"}
 _PUNCTUATION_WIDTH = str.maketrans(
     {
@@ -208,6 +209,45 @@ def _source_blocks(source_text: dict[str, Any]) -> list[str]:
         and isinstance(block.get("text"), str)
         and block["text"].strip()
     ]
+
+
+def _has_formula_objects(
+    source_text: dict[str, Any] | None,
+    warnings: list[str] | None,
+) -> bool:
+    warning_values = list(warnings or [])
+    if isinstance(source_text, dict):
+        render_warnings = source_text.get("render_warnings", [])
+        if isinstance(render_warnings, list):
+            warning_values.extend(render_warnings)
+        if source_text.get("has_formula_objects") is True:
+            return True
+        formula_count = source_text.get("formula_count")
+        if (
+            isinstance(formula_count, (int, float))
+            and not isinstance(formula_count, bool)
+            and formula_count > 0
+        ):
+            return True
+        formula_objects = source_text.get("formula_objects")
+        if isinstance(formula_objects, (list, tuple)) and formula_objects:
+            return True
+        blocks = source_text.get("blocks", [])
+        if isinstance(blocks, list) and any(
+            isinstance(block, dict)
+            and (
+                str(block.get("type") or "").casefold()
+                in {"formula", "equation", "mathtype"}
+                or str(block.get("kind") or "").casefold()
+                in {"formula", "equation", "mathtype"}
+            )
+            for block in blocks
+        ):
+            return True
+    return any(
+        re.search(r"mathtype|公式对象", str(value), re.IGNORECASE)
+        for value in warning_values
+    )
 
 
 def _best_source_similarity(query: str, candidate: str) -> float:
@@ -361,7 +401,10 @@ def filter_and_dedupe_issues(
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     kept = []
     seen: set[tuple[str, str]] = set()
-    dropped = dict.fromkeys((*_DROP_RULES, *_SOURCE_TEXT_DROP_RULES), 0)
+    dropped = dict.fromkeys(
+        (*_DROP_RULES, *_SOURCE_TEXT_DROP_RULES, "mathtype_source_gap"), 0
+    )
+    formula_page = _has_formula_objects(source_text, warnings)
     for issue in issues:
         if not isinstance(issue, dict):
             dropped["invalid_issue"] += 1
@@ -381,6 +424,12 @@ def filter_and_dedupe_issues(
         variants = [normalized, *normalized.get("variants", [])]
         if not problem:
             dropped["empty_problem"] += 1
+            continue
+        if (
+            formula_page
+            and normalized["category"] in _MATHTYPE_SOURCE_GAP_CATEGORIES
+        ):
+            dropped["mathtype_source_gap"] += 1
             continue
         if _is_production_note(normalized, prompt_text, source_text):
             dropped["production_note"] += 1
