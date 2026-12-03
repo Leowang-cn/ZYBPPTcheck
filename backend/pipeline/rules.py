@@ -76,8 +76,7 @@ def _pixel_box(value: Any) -> list[int] | None:
     if not isinstance(value, (list, tuple)) or len(value) != 4:
         return None
     if not all(
-        isinstance(item, (int, float)) and math.isfinite(item)
-        for item in value
+        isinstance(item, (int, float)) and math.isfinite(item) for item in value
     ):
         return None
     if value[2] <= value[0] or value[3] <= value[1]:
@@ -95,7 +94,7 @@ def _visible_block(raw: dict[str, Any]) -> bool:
     if kind in {"note", "decoration", "logo"}:
         return False
     text = str(raw.get("text", "")).strip()
-    if not text or re.fullmatch(r"[-—─━_=\s]+", text):
+    if not text or re.fullmatch(r"[-—─━=\s]+", text):
         return False
     if re.fullmatch(r"(?:100\s*)?作业帮", text):
         return False
@@ -112,21 +111,16 @@ def _covered_by_source(
     """Do not recheck an OCR transcription of authoritative source content."""
     ocr_box = _pixel_box(ocr.get("bbox"))
     for source in source_blocks:
-        if (
-            not isinstance(source.get("text"), str)
-            or not source["text"].strip()
-        ):
+        if not isinstance(source.get("text"), str) or not source["text"].strip():
             continue
         source_box = _pixel_box(source.get("bbox"))
         if ocr_box and source_box:
             overlap = max(
                 0,
-                min(ocr_box[2], source_box[2])
-                - max(ocr_box[0], source_box[0]),
+                min(ocr_box[2], source_box[2]) - max(ocr_box[0], source_box[0]),
             ) * max(
                 0,
-                min(ocr_box[3], source_box[3])
-                - max(ocr_box[1], source_box[1]),
+                min(ocr_box[3], source_box[3]) - max(ocr_box[1], source_box[1]),
             )
             ocr_area = (ocr_box[2] - ocr_box[0]) * (ocr_box[3] - ocr_box[1])
             if overlap / ocr_area >= 0.75:
@@ -164,9 +158,7 @@ def _pages(raw_pages: list[dict[str, Any]]) -> list[_Page]:
     result = []
     for raw_page in raw_pages:
         source = raw_page.get("source_text")
-        source_blocks = (
-            source.get("blocks", []) if isinstance(source, dict) else []
-        )
+        source_blocks = source.get("blocks", []) if isinstance(source, dict) else []
         ocr = raw_page.get("ocr_result")
         ocr_blocks = ocr.get("blocks", []) if isinstance(ocr, dict) else []
         source_blocks = (
@@ -281,9 +273,7 @@ def _page_number(
     return None
 
 
-def _page_numbers(
-    pages: list[_Page], footer_ratio: float
-) -> list[dict[str, Any]]:
+def _page_numbers(pages: list[_Page], footer_ratio: float) -> list[dict[str, Any]]:
     issues = []
     seen: dict[int, int] = {}
     previous: tuple[int, int] | None = None
@@ -297,9 +287,7 @@ def _page_numbers(
             number, total = value
             reasons = []
             if number in seen:
-                reasons.append(
-                    f"显示页码 {number} 已在第 {seen[number]} 页出现"
-                )
+                reasons.append(f"显示页码 {number} 已在第 {seen[number]} 页出现")
             elif previous and number != previous[1] + page.index - previous[0]:
                 reasons.append(
                     f"第 {previous[0]} 页显示 {previous[1]}，"
@@ -352,9 +340,7 @@ def _number_events(page: _Page) -> list[_NumberEvent]:
             match = _NUMBER_LINE.match(line)
             if match:
                 label = "例" if match[1] == "例题" else match[1]
-                events.append(
-                    _NumberEvent(page, block, label, _number(match[2]))
-                )
+                events.append(_NumberEvent(page, block, label, _number(match[2])))
                 continue
             if not _OPTION.search(block.text):
                 circled = _CIRCLED_LINE.match(line)
@@ -410,10 +396,17 @@ def _number_clusters(
             else:
                 clusters.append([event])
         last_box = box
-        last_center = (
-            (box[0] + box[2]) / 2 if box is not None else None
-        )
+        last_center = (box[0] + box[2]) / 2 if box is not None else None
     return clusters
+
+
+def _within_column(left: _NumberEvent, right: _NumberEvent, ratio: float) -> bool:
+    left_box, right_box = left.block.bbox, right.block.bbox
+    if left_box is None or right_box is None:
+        return False
+    left_center = (left_box[0] + left_box[2]) / 2
+    right_center = (right_box[0] + right_box[2]) / 2
+    return abs(left_center - right_center) <= left.page.width * ratio
 
 
 def _sequence_issues(
@@ -466,9 +459,7 @@ def _numbering(
     by_page_and_label: dict[tuple[int, str], list[_NumberEvent]] = {}
     for page in pages:
         for event in _number_events(page):
-            by_page_and_label.setdefault(
-                (page.index, event.label), []
-            ).append(event)
+            by_page_and_label.setdefault((page.index, event.label), []).append(event)
 
     clusters: dict[tuple[int, str], list[list[_NumberEvent]]] = {
         key: _number_clusters(events, gap_ratio, x_ratio)
@@ -488,16 +479,17 @@ def _numbering(
             for right in adjacent:
                 left_x = _event_position(left[-1])[2]
                 right_x = _event_position(right[0])[2]
-                page_width = left[-1].page.width
                 if (
                     len(left) < minimum
                     and len(right) < minimum
                     and len(left) + len(right) >= minimum
                     and left_x != float("inf")
                     and right_x != float("inf")
-                    and abs(left_x - right_x)
-                    <= page_width
-                    * thresholds["numbering_adjacent_x_ratio"]
+                    and _within_column(
+                        left[-1],
+                        right[0],
+                        thresholds["numbering_adjacent_x_ratio"],
+                    )
                 ):
                     issues.extend(_sequence_issues(left + right, seen))
     return issues
@@ -509,13 +501,15 @@ def _punctuation(
     issues = []
     pairs = {"“": "”", "「": "」", "（": "）", "【": "】", "(": ")", "[": "]"}
     closes = set(pairs.values())
-    adjacent_chinese = re.compile(rf"[{_CHINESE}][ \t]*{{punct}}|{{punct}}[ \t]*[{_CHINESE}]")
-    english_punctuation = re.compile(
-        adjacent_chinese.pattern.format(punct=r"[,;:!?]")
-    )
-    chinese_punctuation = re.compile(
-        adjacent_chinese.pattern.format(punct=r"[，、。．；：！？]")
-    )
+    adjacent_chinese = rf"[{_CHINESE}][ \t]*{{punct}}|{{punct}}[ \t]*[{_CHINESE}]"
+    punctuation_pairs = {
+        ",": (r"[,]", "，、"),
+        ";": (r"[;]", "；"),
+        ":": (r"[:]", "："),
+        "!": (r"[!]", "！"),
+        "?": (r"[?]", "？"),
+        ".": (r"(?<![0-9])[.]", "。．"),
+    }
     minimum = int(thresholds["punctuation_mixed_min_each"])
     for page in pages:
         source_blocks = [block for block in page.blocks if block.source_text]
@@ -552,15 +546,25 @@ def _punctuation(
                             "punctuation",
                             "标点与格式",
                             "引号或括号未正确配对",
-                            "同一段落配对检查发现未匹配符号："
-                            + " ".join(unmatched),
+                            "同一段落配对检查发现未匹配符号：" + " ".join(unmatched),
                             "对照原课件补全或调整成对标点。",
                         )
                     )
 
-                english_count = len(english_punctuation.findall(text))
-                chinese_count = len(chinese_punctuation.findall(text))
-                if english_count >= minimum and chinese_count >= minimum:
+                mixed = []
+                for name, (english, chinese) in punctuation_pairs.items():
+                    english_count = len(
+                        re.findall(adjacent_chinese.format(punct=english), text)
+                    )
+                    chinese_count = len(
+                        re.findall(
+                            adjacent_chinese.format(punct=f"[{chinese}]"),
+                            text,
+                        )
+                    )
+                    if english_count >= minimum and chinese_count >= minimum:
+                        mixed.append(name)
+                if mixed:
                     issues.append(
                         _issue(
                             page,
@@ -568,8 +572,7 @@ def _punctuation(
                             "punctuation",
                             "标点与格式",
                             "同一段落中同类标点的中英文格式不一致",
-                            f"原文包含英文标点 {english_count} 处，"
-                            f"中文标点 {chinese_count} 处",
+                            "同类标点同时出现中英文形式：" + "、".join(mixed),
                             "核对同类标点是否应统一为中文格式。",
                         )
                     )
@@ -617,15 +620,11 @@ def _options(
         for group in groups:
             labels = [label for label, _ in group]
             missing = sorted(expected.difference(labels))
-            repeated = sorted(
-                label for label in set(labels) if labels.count(label) > 1
-            )
+            repeated = sorted(label for label in set(labels) if labels.count(label) > 1)
             extra = sorted(set(labels).difference(expected))
             if not (missing or repeated or extra):
                 continue
-            reasons = [
-                f"本题检测到选项 {'/'.join(labels)}，应有 {expected_count} 个"
-            ]
+            reasons = [f"本题检测到选项 {'/'.join(labels)}，应有 {expected_count} 个"]
             if missing:
                 reasons.append("缺少 " + "/".join(missing))
             if repeated:
@@ -666,18 +665,25 @@ def _placeholders(
     for page in pages:
         # Instructions and their answer boxes are often separate PPT shapes.
         # Explicit drafting markers still report even on an exercise page.
-        exercise_page = any(
-            assignment.search(item.text) for item in page.blocks
+        exercise_page = any(assignment.search(item.text) for item in page.blocks)
+        page_has_answer_blank = any(
+            answer_blank.search(item.text) for item in page.blocks
         )
         for block in page.blocks:
             markers = explicit.findall(block.text)
             if (
                 underline.search(block.text)
-                and template.search(block.text)
-                and not answer_blank.search(block.text)
                 and not exercise_page
+                and (
+                    template.search(block.text)
+                    or not (
+                        page_has_answer_blank
+                        and re.fullmatch(r"\s*[_＿]+\s*", block.text)
+                    )
+                )
+                and not answer_blank.search(block.text)
             ):
-                markers.append("模板字段后的连续下划线")
+                markers.append("连续下划线")
             if markers:
                 issues.append(
                     _issue(
@@ -700,19 +706,15 @@ def _spacing(
     patterns = {
         "中文与数字": re.compile(rf"[{_CHINESE}]([ \t]*)[0-9０-９]"),
         "数字与中文": re.compile(rf"[0-9０-９]([ \t]*)[{_CHINESE}]"),
-        "中文与字母": re.compile(
-            rf"[{_CHINESE}]([ \t]*)[A-Za-zＡ-Ｚａ-ｚ]"
-        ),
-        "字母与中文": re.compile(
-            rf"[A-Za-zＡ-Ｚａ-ｚ]([ \t]*)[{_CHINESE}]"
-        ),
+        "中文与字母": re.compile(rf"[{_CHINESE}]([ \t]*)[A-Za-zＡ-Ｚａ-ｚ]"),
+        "字母与中文": re.compile(rf"[A-Za-zＡ-Ｚａ-ｚ]([ \t]*)[{_CHINESE}]"),
         "数字与单位": _UNIT_SPACING,
     }
     minimum = int(thresholds["spacing_min_examples_per_style"])
     for page in pages:
+        source_blocks = [block for block in page.blocks if block.source_text]
+        checked_blocks = source_blocks or page.blocks
         for name, pattern in patterns.items():
-            source_blocks = [block for block in page.blocks if block.source_text]
-            checked_blocks = source_blocks or page.blocks
             examples: dict[bool, list[tuple[_Block, str]]] = {}
             for block in checked_blocks:
                 if block.kind == "formula":
@@ -765,8 +767,5 @@ def run_rules(
         ("spacing", lambda: _spacing(prepared, threshold_values)),
     )
     return [
-        issue
-        for name, check in rules
-        if switches.get(name, True)
-        for issue in check()
+        issue for name, check in rules if switches.get(name, True) for issue in check()
     ]

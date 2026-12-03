@@ -66,9 +66,7 @@ def test_page_numbers_must_be_visible_in_source_text() -> None:
 
 
 def test_body_fractions_are_not_displayed_page_numbers() -> None:
-    assert not run_rules(
-        [page(1, "分数运算", "1/2", "3 / 5")], only("page_numbers")
-    )
+    assert not run_rules([page(1, "分数运算", "1/2", "3 / 5")], only("page_numbers"))
 
 
 def test_fraction_style_page_numbers_in_footer_remain_checked() -> None:
@@ -119,9 +117,7 @@ def test_normal_numbered_reference_is_not_a_new_numbered_item() -> None:
 def test_numbering_must_be_visible_in_source_text() -> None:
     item = page(1)
     item["ocr_result"] = {
-        "blocks": [
-            {"text": "性质1\n性质3\n性质4", "bbox": [20, 20, 800, 180]}
-        ]
+        "blocks": [{"text": "性质1\n性质3\n性质4", "bbox": [20, 20, 800, 180]}]
     }
     assert not run_rules([item], only("numbering"))
 
@@ -143,11 +139,17 @@ def test_pairing_across_blocks_and_math_intervals() -> None:
 
 def test_english_punctuation_inside_chinese_is_reported() -> None:
     issues = run_rules(
-        [page(1, "已知:两个数,求它们的和。", "网址 https://example.com")],
+        [
+            page(
+                1,
+                "已知:两个数：求它们的和,结果正确，结论。",
+                "网址 https://example.com",
+            )
+        ],
         only("punctuation"),
     )
     assert len(issues) == 1
-    assert issues[0]["original_text"] == "已知:两个数,求它们的和。"
+    assert issues[0]["original_text"] == ("已知:两个数：求它们的和,结果正确，结论。")
 
 
 def test_mixed_english_punctuation_must_be_in_one_paragraph() -> None:
@@ -155,6 +157,7 @@ def test_mixed_english_punctuation_must_be_in_one_paragraph() -> None:
         [page(1, "已知:两个数", "求它们的和，结果正确。")],
         only("punctuation"),
     )
+    assert not run_rules([page(1, "已知:两个数，求它们的和。")], only("punctuation"))
 
 
 def test_options_find_missing_and_duplicate_labels() -> None:
@@ -168,9 +171,7 @@ def test_options_find_missing_and_duplicate_labels() -> None:
 
 
 def test_option_rule_ignores_answer_marker_and_three_complete_choices() -> None:
-    assert not run_rules(
-        [page(1, "下列正确的有几个？", "B")], only("options")
-    )
+    assert not run_rules([page(1, "下列正确的有几个？", "B")], only("options"))
     assert not run_rules(
         [page(1, "下列正确的有几个？", "A.甲 B.乙 C.丙")],
         only("options"),
@@ -216,6 +217,11 @@ def test_placeholder_threshold_keeps_short_underscores_as_answer_blanks() -> Non
     )
 
 
+def test_placeholder_threshold_reports_long_underline_outside_answer_context() -> None:
+    issues = run_rules([page(1, "课程标题", "______")], only("placeholders"))
+    assert [issue["original_text"] for issue in issues] == ["______"]
+
+
 def test_answer_blank_whitelist_uses_other_blocks_on_page() -> None:
     issues = run_rules(
         [
@@ -240,9 +246,15 @@ def test_spacing_requires_conflicting_styles_on_same_page() -> None:
 
 
 def test_spacing_does_not_mix_letter_directions_or_single_examples() -> None:
-    assert not run_rules(
-        [page(1, 'a > b 读作 “ a 大于 b ”', "性质2")], only("spacing")
-    )
+    assert not run_rules([page(1, "a > b 读作 “ a 大于 b ”", "性质2")], only("spacing"))
+
+
+def test_spacing_uses_authoritative_source_when_ocr_conflicts() -> None:
+    candidate = page(1, "长度3cm", "宽度5cm")
+    candidate["ocr_result"] = {
+        "blocks": [{"text": "宽度 5 cm", "bbox": [20, 60, 800, 95]}]
+    }
+    assert not run_rules([candidate], only("spacing"))
 
 
 def test_source_punctuation_overrides_ocr_transcription() -> None:
@@ -380,11 +392,16 @@ def test_stage6_real_false_positive_rule_samples_stay_silent() -> None:
 def test_rule_thresholds_are_configurable() -> None:
     candidate = [page(1, "性质1\n性质3")]
     assert not run_rules(candidate, only("numbering"))
-    assert len(run_rules(
-        candidate,
-        only("numbering"),
-        {"numbering_min_events": 2},
-    )) == 1
+    assert (
+        len(
+            run_rules(
+                candidate,
+                only("numbering"),
+                {"numbering_min_events": 2},
+            )
+        )
+        == 1
+    )
 
 
 def test_known_decorative_logo_is_not_used_for_spacing_comparison():
