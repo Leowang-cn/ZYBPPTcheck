@@ -19,6 +19,25 @@ def test_dotenv_values_are_overridden_by_environment(tmp_path: Path) -> None:
     assert settings.data_dir == tmp_path / "data"
     assert settings.second_review_enabled is True
     assert settings.second_review_model == "qwen3.7-max"
+    assert settings.source_text_match_threshold == 0.9
+
+
+def test_source_text_match_threshold_is_configurable(tmp_path: Path) -> None:
+    settings = Settings.from_env(
+        {"SOURCE_TEXT_MATCH_THRESHOLD": "0.95"}, tmp_path / "missing.env"
+    )
+    assert settings.source_text_match_threshold == 0.95
+
+
+@pytest.mark.parametrize("threshold", ["0", "1.1", "invalid"])
+def test_invalid_source_text_match_threshold_is_rejected(
+    tmp_path: Path, threshold: str
+) -> None:
+    with pytest.raises(ConfigurationError, match="SOURCE_TEXT_MATCH_THRESHOLD"):
+        Settings.from_env(
+            {"SOURCE_TEXT_MATCH_THRESHOLD": threshold},
+            tmp_path / "missing.env",
+        )
 
 
 def test_production_reports_all_missing_required_values(tmp_path: Path) -> None:

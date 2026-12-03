@@ -124,7 +124,85 @@ def test_issue_filtering_and_deduplication() -> None:
         "empty_problem": 1,
         "duplicate": 1,
         "invalid_issue": 1,
+        "recognition_artifact": 0,
+        "text_not_in_source": 0,
     }
+
+
+def test_source_text_drops_fullwidth_ocr_transcription_artifact() -> None:
+    issue = {
+        "category": "标点与全半角",
+        "original_text": "（3）1班活动总分p比2班活动总分q少.",
+        "problem": "句末使用了英文句号。",
+        "source": "model",
+    }
+    kept, dropped = filter_and_dedupe_issues(
+        [issue],
+        source_text={
+            "kind": "pptx",
+            "blocks": [
+                {"text": "（3）1班活动总分p比2班活动总分q少．"}
+            ],
+        },
+    )
+    assert kept == []
+    assert dropped["recognition_artifact"] == 1
+    assert dropped["text_not_in_source"] == 0
+
+    issue["original_text"] = "甲A 3,4"
+    kept, dropped = filter_and_dedupe_issues(
+        [issue],
+        source_text={
+            "kind": "dom",
+            "blocks": [{"text": "甲Ａ ３，４\u200b"}],
+        },
+    )
+    assert kept == []
+    assert dropped["recognition_artifact"] == 1
+
+
+def test_source_text_drops_unmatched_original_but_respects_guards() -> None:
+    issue = {
+        "category": "错别字",
+        "original_text": "画面中不存在的文字",
+        "problem": "内容有误",
+        "source": "model",
+    }
+    eligible = {
+        "kind": "pptx",
+        "blocks": [{"text": "源课件里的其他内容"}],
+    }
+    kept, dropped = filter_and_dedupe_issues([issue], source_text=eligible)
+    assert kept == []
+    assert dropped["text_not_in_source"] == 1
+
+    for source_text, warnings in (
+        ({**eligible, "kind": "none"}, []),
+        ({"kind": "pptx", "blocks": []}, []),
+        (eligible, ["含 1 个 MathType 公式，原文缺失"]),
+    ):
+        kept, dropped = filter_and_dedupe_issues(
+            [issue], source_text=source_text, warnings=warnings
+        )
+        assert len(kept) == 1
+        assert kept[0]["original_text"] == issue["original_text"]
+        assert dropped["text_not_in_source"] == 0
+
+
+def test_source_text_filter_skips_rule_issues() -> None:
+    issue = {
+        "category": "编号连续性",
+        "original_text": "性质2",
+        "problem": "编号跳号",
+        "source": "rule",
+    }
+    kept, dropped = filter_and_dedupe_issues(
+        [issue],
+        source_text={"kind": "pptx", "blocks": [{"text": "性质3"}]},
+    )
+    assert len(kept) == 1
+    assert kept[0]["source"] == "rule"
+    assert dropped["text_not_in_source"] == 0
 
 
 def test_production_notes_are_kept_when_prompt_explicitly_requests_them() -> (

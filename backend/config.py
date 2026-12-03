@@ -79,6 +79,7 @@ class Settings:
         "placeholders",
         "spacing",
     )
+    source_text_match_threshold: float = 0.9
 
     @classmethod
     def from_env(
@@ -155,6 +156,19 @@ class Settings:
         except (json.JSONDecodeError, ValueError) as exc:
             raise ConfigurationError(f"Invalid LLM_MODELS: {exc}") from None
 
+        try:
+            source_text_match_threshold = float(
+                get("SOURCE_TEXT_MATCH_THRESHOLD", "0.9")
+            )
+        except ValueError:
+            raise ConfigurationError(
+                "SOURCE_TEXT_MATCH_THRESHOLD must be between 0 and 1"
+            ) from None
+        if not 0 < source_text_match_threshold <= 1:
+            raise ConfigurationError(
+                "SOURCE_TEXT_MATCH_THRESHOLD must be between 0 and 1"
+            )
+
         return cls(
             app_env=app_env,
             port=int(get("PORT", "8000")),
@@ -193,4 +207,5 @@ class Settings:
                     "page_numbers,numbering,punctuation,options,placeholders,spacing",
                 )
             ),
+            source_text_match_threshold=source_text_match_threshold,
         )

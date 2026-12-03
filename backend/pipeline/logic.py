@@ -148,10 +148,125 @@ _DROP_RULES = (
     "duplicate",
     "invalid_issue",
 )
+_SOURCE_TEXT_DROP_RULES = ("recognition_artifact", "text_not_in_source")
+_ZERO_WIDTH = {"\u200b", "\u200c", "\u200d", "\u2060", "\ufeff"}
+_PUNCTUATION_WIDTH = str.maketrans(
+    {
+        "，": ",",
+        "。": ".",
+        "．": ".",
+        "；": ";",
+        "：": ":",
+        "！": "!",
+        "？": "?",
+        "、": ",",
+        "（": "(",
+        "）": ")",
+        "「": '"',
+        "」": '"',
+        "『": '"',
+        "』": '"',
+        "“": '"',
+        "”": '"',
+        "［": "[",
+        "］": "]",
+        "【": "[",
+        "】": "]",
+        "｛": "{",
+        "｝": "}",
+    }
+)
 
 
 def _compact(value: str) -> str:
     return "".join(character for character in value if not character.isspace())
+
+
+def _source_normalize(value: str) -> str:
+    normalized = value.translate(_PUNCTUATION_WIDTH)
+    result = []
+    for character in normalized:
+        if character.isspace() or character in _ZERO_WIDTH:
+            continue
+        codepoint = ord(character)
+        if 0xFF01 <= codepoint <= 0xFF5E:
+            character = chr(codepoint - 0xFEE0)
+        result.append(character)
+    return "".join(result)
+
+
+def _source_blocks(source_text: dict[str, Any]) -> list[str]:
+    blocks = source_text.get("blocks", [])
+    if not isinstance(blocks, list):
+        return []
+    return [
+        block["text"]
+        for block in blocks
+        if isinstance(block, dict)
+        and isinstance(block.get("text"), str)
+        and block["text"].strip()
+    ]
+
+
+def _best_source_similarity(query: str, candidate: str) -> float:
+    if not query or not candidate:
+        return 0.0
+    if query in candidate:
+        return 1.0
+    delta = max(1, round(len(query) * 0.1))
+    shortest = max(1, len(query) - delta)
+    longest = min(len(candidate), len(query) + delta)
+    best = 0.0
+    for width in range(shortest, longest + 1):
+        for start in range(max(1, len(candidate) - width + 1)):
+            window = candidate[start : start + width]
+            ratio = difflib.SequenceMatcher(
+                None, query, window, autojunk=False
+            ).ratio()
+            if ratio > best:
+                best = ratio
+                if best == 1:
+                    return best
+    return best
+
+
+def _source_drop_rule(
+    issue: dict[str, Any],
+    source_text: dict[str, Any] | None,
+    warnings: list[str] | None,
+    match_threshold: float,
+) -> str | None:
+    if issue.get("source") == "rule":
+        return None
+    if not isinstance(source_text, dict):
+        return None
+    if str(source_text.get("kind", "")).lower() not in {"pptx", "dom"}:
+        return None
+    blocks = _source_blocks(source_text)
+    if not blocks:
+        return None
+    warning_values = list(warnings or [])
+    render_warnings = source_text.get("render_warnings", [])
+    if isinstance(render_warnings, list):
+        warning_values.extend(render_warnings)
+    if any("mathtype" in str(item).casefold() for item in warning_values):
+        return None
+
+    original = str(issue.get("original_text") or "")
+    normalized = _source_normalize(original)
+    if not normalized:
+        return "text_not_in_source"
+    normalized_blocks = [_source_normalize(block) for block in blocks]
+    if any(original in block for block in blocks):
+        return None
+    if any(normalized in block for block in normalized_blocks):
+        return "recognition_artifact"
+    if any(
+        _best_source_similarity(normalized, block) >= match_threshold
+        for block in normalized_blocks
+    ):
+        return "text_not_in_source"
+    return "text_not_in_source"
 
 
 def _source_texts(source_text: dict[str, Any] | None) -> tuple[str, list[str]]:
@@ -238,10 +353,11 @@ def filter_and_dedupe_issues(
     prompt_text: str = "",
     source_text: dict[str, Any] | None = None,
     warnings: list[str] | None = None,
+    source_match_threshold: float = 0.9,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     kept = []
     seen: set[tuple[str, str]] = set()
-    dropped = dict.fromkeys(_DROP_RULES, 0)
+    dropped = dict.fromkeys((*_DROP_RULES, *_SOURCE_TEXT_DROP_RULES), 0)
     for issue in issues:
         if not isinstance(issue, dict):
             dropped["invalid_issue"] += 1
@@ -272,6 +388,12 @@ def filter_and_dedupe_issues(
             continue
         if all(_is_ocr_mistake(item) for item in variants):
             dropped["ocr_mistake"] += 1
+            continue
+        source_rule = _source_drop_rule(
+            normalized, source_text, warnings, source_match_threshold
+        )
+        if source_rule:
+            dropped[source_rule] += 1
             continue
         key = (original, problem)
         if key in seen:

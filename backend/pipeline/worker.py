@@ -672,6 +672,7 @@ class JobWorker:
             prompt_text,
             record.get("source_text"),
             record.get("warnings", []),
+            source_match_threshold=self.settings.source_text_match_threshold,
         )
         logger.info("Issue filter drop counts: %s", drop_counts)
         issue_rows: list[Issue] = []
